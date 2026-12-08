@@ -10,7 +10,7 @@ const ROLE_NAMES={member:'组员',lead:'组长',ops:'综合组',minister:'部长
 const DECISION_COLORS={'一般项目':'p-gray','重点项目':'p-blue','重大项目':'p-red'};
 const PIE=['#2B4BE0','#4F6DE8','#8FA6F2'];
 const CITY_COORDS={长沙:[695,481],株洲:[748,573],湘潭:[715,573],衡阳:[645,765],邵阳:[437,700],岳阳:[755,232],常德:[478,300],张家界:[237,293],益阳:[600,413],郴州:[755,1010],永州:[470,878],怀化:[148,625],娄底:[548,597],湘西:[95,467]};
-const S={token:sessionStorage.getItem('investment_session'),user:null,groups:[],conv:null,project:null,detail:null,epoch:0,chatMode:'rules',agentAttachments:false,kbArchive:false,pendingFile:null,badges:{},convs:[]};
+const S={token:sessionStorage.getItem('investment_session'),user:null,groups:[],conv:null,project:null,detail:null,epoch:0,chatMode:'rules',agentAttachments:false,kbArchive:false,pendingFile:null,histExpanded:false,badges:{},convs:[]};
 const readRoles=()=>['member','lead','ops','minister','executive'].includes(S.user?.role);
 const kbRole=()=>['member','lead','ops','minister'].includes(S.user?.role);
 const configRole=()=>['ops','minister'].includes(S.user?.role);
@@ -117,13 +117,17 @@ function side(){
   $('#userbar').querySelector('.avatar').textContent=initial;
 }
 const roleNames=()=>`${ROLE_NAMES[S.user.role]||S.user.role}${S.user.group_id?' · 本组':''}`;
+const HIST_LIMIT=8;
 async function history(){
   const u=S.user;const list=await api('/conversations');if(S.user!==u)return;
   S.convs=list;
-  $('#history').innerHTML=list.length?list.map(c=>`<div class="hist ${c.pinned?'pinned':''}">
+  if(list.length<=HIST_LIMIT)S.histExpanded=false;
+  const shown=S.histExpanded?list:list.slice(0,HIST_LIMIT);
+  const more=list.length>HIST_LIMIT?`<button type="button" class="hist-more" data-action="toggle-hist">${S.histExpanded?'收起':`展开全部（${list.length}）`}</button>`:'';
+  $('#history').innerHTML=list.length?shown.map(c=>`<div class="hist ${c.pinned?'pinned':''}">
     <a class="grp" href="#/chat/${c.id}${/^\d+$/.test(c.project_id||'')?'?project='+c.project_id:''}"><span>${esc(c.title)}</span><em>${day(c.created_at)}</em></a>
     <button type="button" class="pinbtn" data-action="pin-conv" data-id="${c.id}" title="${c.pinned?'取消置顶':'置顶对话'}" aria-label="${c.pinned?'取消置顶':'置顶对话'}">${I.pin}</button>
-  </div>`).join(''):'<div class="grouphd" style="margin:6px 8px">暂无历史对话</div>';
+  </div>`).join('')+more:'<div class="grouphd" style="margin:6px 8px">暂无历史对话</div>';
 }
 
 /* ---------- 登录 ---------- */
@@ -683,18 +687,16 @@ async function todos(epoch){
 /* ---------- 知识库 ---------- */
 async function kb(kind,epoch){
   if(!['policy','carrier'].includes(kind)){
-    const [summary,...lists]=await Promise.all([api('/kb/summary'),api('/kb/files?lib=policy'),api('/kb/files?lib=carrier')]);if(epoch!==S.epoch)return;
-    const count=lib=>summary.find(x=>x.lib===lib)?.count??0;
-    const recent=[...lists[0],...lists[1]].sort((a,b)=>new Date(b.uploaded_at)-new Date(a.uploaded_at)).slice(0,4);
+    let items=[],readError='';
+    try{items=await api('/kb/items');}catch(e){readError=e.message||'读取平台知识库失败';}
+    if(epoch!==S.epoch)return;
     show('知识库',`<div class="page">
-      <div class="kbcards">
-        <a class="kbcard" href="#/kb/policy"><span class="ib" style="background:#E8EDFF;color:#2B4BE0">${I.book}</span><h4>政策库</h4><p>国家 / 省 / 市 / 新区四级政策，含文号、有效期、适用条件与申报要件。</p><div class="fn"><b>${count('policy')}</b><span>份文件</span></div><div class="go">进入政策库 →</div></a>
-        <a class="kbcard" href="#/kb/carrier"><span class="ib" style="background:#E6F6EF;color:#22A06B">${I.grid}</span><h4>载体库</h4><p>园区场地台账、单体信息表、平面图与合同模板，含面积、层高、承重、适配产业。</p><div class="fn"><b>${count('carrier')}</b><span>份文件</span></div><div class="go">进入载体库 →</div></a>
+      <div class="panel">
+        <div class="phd"><div class="pt">平台知识库 · 招商知识库</div><div class="pr"><a class="btn" href="#/kb">刷新</a></div></div>
+        <div class="doclist">${items.map(f=>`<div class="docrow2"><div class="dicon">${I.doc}</div><div><div class="fname">${esc(f.name)}</div><div class="fmeta">${esc(f.fileType||'文件')}${f.status?' · '+esc(f.status):''}${f.createdAt?' · '+esc(String(f.createdAt).slice(0,16).replace('T',' ')):''}</div></div></div>`).join('')||'<div class="empty">平台知识库暂无文件</div>'}</div>
+        ${readError?`<p class="live-error" role="alert">${esc(readError)}</p>`:''}
       </div>
-      ${configRole()?`<div class="live-line"><a class="btn" href="#/kb">刷新</a>${actBtn('config','配置六项上会材料')}</div>`:`<div class="live-line"><a class="btn" href="#/kb">刷新</a></div>`}
-      <div class="panel"><div class="phd"><div class="pt">最近上传</div><div class="pr">全部留痕：谁、何时、传了什么</div></div>
-        <div class="doclist">${recent.map(f=>`<div class="docrow2"><div class="dicon">${I.doc}</div><div><div class="fname">${esc(f.name)}</div><div class="fmeta">${f.lib==='policy'?'政策库':'载体库'} · ${esc(f.type)} · ${fileSize(f.size_bytes)} · ${esc(f.uploader)} · ${time(f.uploaded_at)}</div></div><div class="fact"><span data-action="kb-download" data-id="${f.id}">下载</span></div></div>`).join('')||'<div class="empty">暂无文件</div>'}</div></div>
-    </div>`,`政策 ${count('policy')} 份 · 载体 ${count('carrier')} 份`);
+    </div>`,`${items.length} 份文件`);
     return;
   }
   const r=await api('/kb/files?lib='+kind);if(epoch!==S.epoch)return;
@@ -780,6 +782,7 @@ async function handle(el){
   const action=el.dataset.action,code=el.dataset.code,n=el.dataset.id,p=S.detail,base=p?'/projects/'+p.id:'';
   switch(action){
     case 'close':closeModal();break;
+    case 'toggle-hist':S.histExpanded=!S.histExpanded;void history();break;
     case 'fill':{const box=$('#ask');if(box){box.value=el.dataset.value;box.focus();}break;}
     case 'archive-file':{if(!canSendFile()&&!archiveEnabled()){toast('附件接入尚未启用');break;}const input=$('#archive-input');if(input)input.click();break;}
     case 'archive-text':if(!archiveEnabled()){toast('知识库归档尚未启用');break;}openArchiveText();break;

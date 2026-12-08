@@ -99,6 +99,18 @@ export function loadKbArchive(env=process.env,{fetcher=fetch}={}){
       }
       return names;
     },
+    async listItems(){
+      const {items}=await getListPage(1);
+      return items.map(item=>{
+        const name=item?.name??item?.file_name??item?.filename??item?.title??'';
+        return {
+          name:typeof name==='string'?name:'',
+          status:item?.upload_status_label??item?.status_label??'',
+          fileType:item?.file_type??'',
+          createdAt:item?.created_at??item?.uploaded_at??''
+        };
+      }).filter(x=>x.name);
+    },
     async upload({name,bytes,mime}){
       const form=new FormData();
       form.append(fileField,new Blob([bytes],{type:mime||'application/octet-stream'}),name);

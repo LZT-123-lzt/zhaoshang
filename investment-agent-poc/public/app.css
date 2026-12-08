@@ -400,6 +400,9 @@ a.lg{text-decoration:none}
 .pinbtn:hover{background:#E8EDFF;color:#2B4BE0}
 .pinbtn svg{width:14px;height:14px}
 .hist.pinned .pinbtn{color:#2B4BE0}
+#history{max-height:46vh;overflow-y:auto;overflow-x:hidden}
+.hist-more{display:block;width:calc(100% - 16px);margin:6px 8px 2px;padding:6px 8px;border:1px dashed #D9DCE6;border-radius:8px;background:#fff;color:#5B6172;font-size:12px;cursor:pointer;text-align:center}
+.hist-more:hover{background:#F2F5FF;color:#2B4BE0;border-color:#C9D3F5}
 .issue{color:#8A6A00}
 form#filters{display:flex;flex-direction:column;gap:12px}
 .chat-mini{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto;padding-right:4px}

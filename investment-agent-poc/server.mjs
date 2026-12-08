@@ -380,6 +380,15 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
   const ownedConversation=(c,u,conv,lock=false)=>first(c,'SELECT id FROM conversation WHERE id=$1 AND user_id=$2'+(lock?' FOR UPDATE':''),[id(conv),u.id]);
   const archiveRoles=['member','lead','ops','minister'];
   app.get('/api/kb/archive/settings',(req,res)=>{roles(req.user,...chatRoles);res.json({enabled:Boolean(kbArchive)});});
+  app.get('/api/kb/items',async(req,res)=>{
+    roles(req.user,...chatRoles);
+    requireThat(kbArchive,err(503,50301,'知识库归档尚未配置'));
+    try{res.json(await kbArchive.listItems());}
+    catch(e){
+      if(e.reason==='auth')throw err(401,40102,'知识库登录已失效，请重新登录平台');
+      throw err(502,50210,'知识库读取失败：'+(e.message||''));
+    }
+  });
   app.post('/api/conversations',async(req,res)=>{
     const u=req.user;roles(u,...chatRoles);
     const title=req.body?.title?text(req.body.title,120):'资料归档';
