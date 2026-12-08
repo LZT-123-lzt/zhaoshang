@@ -223,3 +223,42 @@ test('知识库归档：文字/文件上传、查重、回执与幂等',async()=
   kbState.fail=false;
   await write('/conversations/'+cid+'/archive-jobs','outsider',textArchive('req-text-0004','Other','x'),404);
 });
+test('对话 Markdown 渲染：表格/加粗/列表且不执行 HTML',async()=>{
+  await import('./public/markdown.js');
+  const source='已检索到 **3 份**：\n\n| # | 文档 | 主要内容 |\n|---|---|---|\n| 1 | a.docx | **项目录入**与研判 |\n| 2 | b.docx | 政策匹配 |\n\n- 第一条\n- 第二条\n\n<script>alert(1)</script>';
+  const html=globalThis.MD.render(source);
+  assert.match(html,/已检索到 <strong>3 份<\/strong>/);
+  assert.match(html,/<div class="md-table"><table>/);
+  assert.match(html,/<th>文档<\/th>/);
+  assert.match(html,/<td>1<\/td>/);
+  assert.match(html,/<td>a\.docx<\/td>/);
+  assert.match(html,/<strong>项目录入<\/strong>/);
+  assert.match(html,/<li>第一条<\/li>/);
+  assert.ok(!html.includes('|---|'));
+  assert.ok(!html.includes('**'));
+  assert.ok(!html.includes('<script>'));
+  assert.match(html,/&lt;script&gt;/);
+});
+test('智能体模式对话也写入项目面板并留本地回执',async()=>{
+  const openAgent={binding:'intake-test',start:async()=>({session:'intake-session',demand:1}),query:async()=>({status:'completed',reply:'智能体答复'})};
+  const app2=createApp(db,{openAgent});
+  const srv=app2.listen(0,'127.0.0.1');await once(srv,'listening');
+  try{
+    const base2='http://127.0.0.1:'+srv.address().port;
+    const token=(await (await fetch(base2+'/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({login:'lead',password})})).json()).token;
+    const headers={authorization:'Bearer '+token,'content-type':'application/json'};
+    const before=await (await fetch(base2+'/api/projects?size=100',{headers:{authorization:'Bearer '+token}})).json();
+    const text='录入项目：项目名称：智能体模式建档测试项目。企业简介：智能体模式建档测试有限公司。投资额：2.5亿元，用地：30亩。';
+    const res=await fetch(base2+'/api/agent/chat',{method:'POST',headers,body:JSON.stringify({text})});
+    assert.equal(res.status,202);
+    const body=await res.json();
+    assert.ok(body.intake,'智能体模式应返回本地建档回执');
+    assert.match(body.intake.reply,/已按对话创建项目/);
+    const after=await (await fetch(base2+'/api/projects?size=100',{headers:{authorization:'Bearer '+token}})).json();
+    assert.equal(after.total,before.total+1);
+    const created=after.items.find(p=>p.name==='智能体模式建档测试项目');
+    assert.ok(created);assert.equal(created.invest_amount,2.5);assert.equal(created.land_area,30);
+    const conv=await (await fetch(base2+'/api/conversations/'+body.conversation_id,{headers:{authorization:'Bearer '+token}})).json();
+    assert.ok(conv.some(m=>m.data&&m.data.system==='project_intake'));
+  }finally{await new Promise(r=>srv.close(r));}
+});

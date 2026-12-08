@@ -166,7 +166,7 @@ const prompts=[
 ];
 const modeNote=()=>S.chatMode==='open'?'智能体问答 · 输入将发送至智能体服务，请勿输入敏感信息':'本地规则问答 · Enter 发送 / Shift+Enter 换行';
 const archiveEnabled=()=>Boolean(S.kbArchive)&&['member','lead','ops','minister'].includes(S.user?.role);
-const archiveInput=`<input type="file" id="archive-input" accept=".md,.docx,.pdf" hidden>`;
+const archiveInput=`<input type="file" id="archive-input" accept=".md,.txt,.docx,.pdf" hidden>`;
 const canSendFile=()=>Boolean(S.agentAttachments&&!S.project);
 const archiveTools=()=>((canSendFile()||archiveEnabled())?`<button type="button" class="chat-tool" data-action="archive-file" aria-label="选择附件" title="选择附件">${I.clip}</button>`:'')+(archiveEnabled()?`<button type="button" class="chat-tool" data-action="archive-text" title="录入资料并存入知识库">${I.doc}</button>`:'');
 const pendingFileCard=()=>{
@@ -192,12 +192,16 @@ function home(){
 }
 
 /* ---------- 对话 ---------- */
-const bubbleHtml=(text,user,cards=[])=>`<div class="bubble ${user?'user':'ai'}">${user?'':`<span class="who">招商助手</span>`}${esc(text)}${cards.length?`<div class="ai-cards">${cards.map(c=>Number.isInteger(c.project_id)?`<a class="mini" href="#/project/${c.project_id}"><b>${esc(c.title)}</b>点击打开项目</a>`:'').join('')}</div>`:''}</div>`;
+const mdBody=text=>window.MD?window.MD.render(text):esc(text);
+const cardsHtml=cards=>cards.length?`<div class="ai-cards">${cards.map(c=>Number.isInteger(c.project_id)?`<a class="mini" href="#/project/${c.project_id}"><b>${esc(c.title)}</b>点击打开项目</a>`:'').join('')}</div>`:'';
+const bubbleHtml=(text,user,cards=[])=>user
+  ?`<div class="bubble user"><div class="md-body">${esc(text)}</div></div>`
+  :`<div class="bubble ai md"><span class="who">招商助手</span><div class="md-body">${mdBody(text)}</div>${cardsHtml(cards)}</div>`;
 async function chat(cid,params,epoch){
   const messages=cid?await api('/conversations/'+cid):[];if(epoch!==S.epoch)return;
   S.conv=cid||null;const pid=params.get('project');S.project=pid&&/^\d+$/.test(pid)?pid:null;
   show('对话',`<div class="chatview">
-    <div class="chatwrap" id="chat-log">${messages.map(m=>m.data&&m.data.system==='kb_archive'?archiveMessageHtml(m.content):bubbleHtml(m.content,m.role==='user')).join('')||`<div class="empty">${S.project?'项目对话：可以问「这个项目要上哪个会」「卡在哪个环节」。':'直接提问，或从左侧历史对话继续。'}</div>`}</div>
+    <div class="chatwrap" id="chat-log">${messages.map(m=>m.data&&m.data.system==='kb_archive'?archiveMessageHtml(m.content):bubbleHtml(m.content,m.role==='user',m.data&&Array.isArray(m.data.cards)?m.data.cards:[])).join('')||`<div class="empty">${S.project?'项目对话：可以问「这个项目要上哪个会」「卡在哪个环节」。':'直接提问，或从左侧历史对话继续。'}</div>`}</div>
     <div class="chatbar"><div class="archive-slot" id="archive-slot">${pendingFileCard()}</div>${composer()}${S.project?`<div class="chat-scope">${link('#/project/'+S.project,'返回项目')}<span>当前对话只使用本项目台账，不发送到外部智能体。</span></div>`:''}</div>
   </div>`,S.project?'项目对话':'',{chat:true});
   const log=$('#chat-log');if(log)log.scrollTop=log.scrollHeight;
@@ -328,9 +332,11 @@ function chatStatus(){
 function appendBubble(name,text,{user=false,cards=[]}={}){
   const log=$('#chat-log');if(!log)return;
   const hint=$('.empty',log);if(hint)hint.remove();
-  const b=document.createElement('div');b.className='bubble '+(user?'user':'ai');
+  const b=document.createElement('div');b.className='bubble '+(user?'user':'ai md');
   if(!user){const who=document.createElement('span');who.className='who';who.textContent=name;b.append(who);}
-  b.append(document.createTextNode(text));
+  const body=document.createElement('div');body.className='md-body';
+  if(user)body.textContent=text;else body.innerHTML=mdBody(text);
+  b.append(body);
   if(cards.length){
     const wrap=document.createElement('div');wrap.className='ai-cards';
     for(const c of cards){if(!Number.isInteger(c.project_id))continue;const a=document.createElement('a');a.className='mini';a.href='#/project/'+c.project_id;const t=document.createElement('b');t.textContent=c.title;a.append(t,'点击打开项目');wrap.append(a);}
@@ -343,21 +349,21 @@ async function sendChat(f){
   const box=$('#ask',f),q=box.value.trim(),file=canSendFile()?S.pendingFile:null;if(!q&&!file)return;
   if(!$('#chat-log')){S.conv=null;S.project=null;show('对话',chatShell(),'',{chat:true});f=$('#chat-form');$('#ask',f).value=q;}
   const btn=$('.send2',f);if(btn?.disabled)return;
-  const input=$('#ask',f);if(btn)btn.disabled=true;
+  const input=$('#ask',f);if(btn)btn.disabled=true;if(input)input.value='';
   let body={text:q,conversation_id:S.conv,context:S.project?{project_id:S.project}:{}};
   if(file){body=new FormData();body.append('text',q);body.append('attachment',file);if(S.conv)body.append('conversation_id',S.conv);}
   const epoch=S.epoch;
+  appendBubble('我',file?[q,'附件：'+file.name].filter(Boolean).join('\n'):q,{user:true});
   try{
     const r=await api('/agent/chat',{method:'POST',body});
     if(epoch!==S.epoch)return;S.conv=r.conversation_id;
-    if(input.value.trim()===q)input.value='';
     if(file&&S.pendingFile===file){S.pendingFile=null;refreshArchiveSlot();}
-    appendBubble('我',file?[q,'附件：'+file.name].filter(Boolean).join('\n'):q,{user:true});
     window.history.replaceState(null,'','#/chat/'+r.conversation_id+(S.project?'?project='+S.project:''));
     void history().catch(()=>{});
+    if(r.intake)appendBubble('招商助手',r.intake.reply,{cards:r.intake.cards||[]});
     if(r.status==='running')await pollChat(S.conv,epoch,true);
     else appendBubble('招商助手',r.reply,{cards:r.cards||[]});
-  }catch(e){if(epoch===S.epoch)appendBubble('提示',e.message);}
+  }catch(e){if(epoch===S.epoch){if(input&&!input.value)input.value=q;appendBubble('提示',e.message);}}
   finally{if(btn)btn.disabled=false;}
 }
 
@@ -844,7 +850,7 @@ document.addEventListener('change',e=>{
   if(e.target.id==='archive-input'){
     const file=e.target.files&&e.target.files[0];e.target.value='';
     if(!file)return;
-    if(!/\.(md|docx|pdf)$/i.test(file.name)){toast('仅支持 md / docx / pdf 文件');return;}
+    if(!/\.(md|txt|docx|pdf)$/i.test(file.name)){toast('仅支持 md / txt / docx / pdf 文件');return;}
     if(file.size>5*1024*1024){toast('文件不能超过 5 MB');return;}
     S.pendingFile=file;refreshArchiveSlot();return;
   }

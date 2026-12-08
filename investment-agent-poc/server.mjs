@@ -82,11 +82,11 @@ async function newProject(c,u,b,{allowBlank=false,dialog=null}={}) {
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:10*1024*1024,files:1,fields:4},defParamCharset:'utf8'}).single('file');
 // 对话录入：只写入文本中明确出现的信息；识别不到的字段留空，不做任何推测。
 async function projectFromChat(c,u,question){
-  if(!['member','lead','ops','minister'].includes(u.role))return {reply:'当前账号为只读权限，不能通过对话建档。',cards:[]};
+  if(!['member','lead','ops','minister'].includes(u.role))return {created:false,reply:'当前账号为只读权限，不能通过对话建档。',cards:[]};
   const x=extractProject(question);
   const hasData=Boolean(x.name||x.company||x.industry||x.origin_city||x.invest_amount!==null||x.land_area>0||x.fund_flag);
   if(!hasData&&/(?:如何|怎么|怎样|哪些|能否|能不能|需要准备|流程|步骤)/.test(question)){
-    return {reply:'可以按「录入项目：项目名称：…；投资额：…亿元；用地：…亩」发我。没有提供的字段会保持空白，不会推测或补造。',cards:[]};
+    return {created:false,reply:'可以按「录入项目：项目名称：…；投资额：…亿元；用地：…亩」发我。没有提供的字段会保持空白，不会推测或补造。',cards:[]};
   }
   const groupHint=/(?:产业组|分局)\s*[:：]\s*([\u4e00-\u9fa5]{2,20})/.exec(question)?.[1]||(/(新能源分局|装备制造分局|新材料分局)/.exec(question)?.[1]);
   const group=groupRole(u)
@@ -94,13 +94,13 @@ async function projectFromChat(c,u,question){
     :(groupHint?await first(c,'SELECT id,name FROM user_group WHERE name=$1',[groupHint]):null)
       ||(x.industry?await first(c,"SELECT id,name FROM user_group WHERE name LIKE '%'||$1||'%' ORDER BY id LIMIT 1",[x.industry]):null)
       ||await first(c,'SELECT id,name FROM user_group ORDER BY id LIMIT 1');
-  if(!group)return {reply:'系统中还没有可用产业组，无法建档，请联系综合组先创建分局。',cards:[]};
+  if(!group)return {created:false,reply:'系统中还没有可用产业组，无法建档，请联系综合组先创建分局。',cards:[]};
   const namedOwner=!groupRole(u)&&x.ownerName?await first(c,'SELECT id FROM app_user WHERE group_id=$1 AND name=$2 AND active',[group.id,x.ownerName]):null;
   const ownerId=groupRole(u)?u.id:namedOwner?.id||(await first(c,"SELECT id FROM app_user WHERE group_id=$1 AND active AND role IN ('lead','member') ORDER BY (role='lead') DESC,id LIMIT 1",[group.id]))?.id;
-  if(!ownerId)return {reply:`${group.name} 暂无可用负责人，无法建档。`,cards:[]};
+  if(!ownerId)return {created:false,reply:`${group.name} 暂无可用负责人，无法建档。`,cards:[]};
   if(x.name&&x.company){
     const dup=await first(c,'SELECT p.id,p.name FROM project p JOIN company c2 ON c2.id=p.company_id WHERE p.group_id=$1 AND lower(c2.name)=lower($2) AND lower(p.name)=lower($3) LIMIT 1',[group.id,x.company,x.name]);
-    if(dup)return {reply:`已存在同名项目：${dup.name}（#${dup.id}），本次未重复建档；可在项目详情核对字段后编辑。`,cards:[{project_id:dup.id,title:dup.name}]};
+    if(dup)return {created:false,reply:`已存在同名项目：${dup.name}（#${dup.id}），本次未重复建档；可在项目详情核对字段后编辑。`,cards:[{project_id:dup.id,title:dup.name}]};
   }
   try{
     await c.query('SAVEPOINT chat_intake');
@@ -128,10 +128,10 @@ async function projectFromChat(c,u,question){
     ];
     const reply=lines.join('\n');
     await c.query("UPDATE project_event SET data=data||jsonb_build_object('dialog',$1::jsonb) WHERE project_id=$2 AND kind='建档'",[JSON.stringify([{role:'user',text:question},{role:'assistant',text:reply}]),created.id]);
-    return {reply,cards:[{project_id:created.id,title:created.name||'未命名项目（待补全）'}]};
+    return {created:true,reply,cards:[{project_id:created.id,title:created.name||'未命名项目（待补全）'}]};
   }catch(e){
     await c.query('ROLLBACK TO SAVEPOINT chat_intake');
-    return {reply:'建档失败：'+e.message+'。可在项目面板手动新建。',cards:[]};
+    return {created:false,reply:'建档失败：'+e.message+'。可在项目面板手动新建。',cards:[]};
   }
 }
 function fileInput(req) {
@@ -519,6 +519,18 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
         return {conv:conv.id,message,session,requestId};
       });
       if(reserved.existing)return res.status(409).json({code:40901,message:'上一轮智能体请求还未结束，请先查看该轮结果'});
+      // 智能体模式同样先落地本地台账：仅当消息明确包含录入意图时尝试建档，避免普通问答产生空白项目。
+      let intake=null;
+      if(/项目名称|录入项目|新建项目|帮我录|建档/.test(question)){
+        try{
+          intake=await tx(db,async c2=>{
+            const out=await projectFromChat(c2,u,question);
+            if(!out?.created)return null;
+            await c2.query("INSERT INTO message(conversation_id,role,content,data) VALUES($1,'assistant',$2,$3)",[reserved.conv,out.reply,{system:'project_intake',cards:out.cards}]);
+            return out;
+          });
+        }catch(e){console.error('chat intake failed',e.message);}
+      }
       let remote;
       try{remote=await openAgent.start({userId:u.id,question:file?attachmentPrompt(input):question,session:reserved.session,requestId:reserved.requestId,...(staged?{attachment:staged.attachment}:{})});}
       catch(e){
@@ -529,11 +541,11 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
           await setOpen(c,reserved.message,{status:'failed',binding:openAgent.binding,session:reserved.session});
           await c.query("INSERT INTO message(conversation_id,role,content) VALUES($1,'assistant',$2)",[reserved.conv,reply]);
           await audit(c,u,'agent.open.finish','conversation',reserved.conv,{status:'failed',reason:e.reason,...(e.upstreamCode?{code:e.upstreamCode}:{})});
-        });return res.json({conversation_id:reserved.conv,mode:'open',status:'failed',reply,cards:[]});
+        });return res.json({conversation_id:reserved.conv,mode:'open',status:'failed',reply,cards:[],...(intake?{intake:{reply:intake.reply,cards:intake.cards}}:{})});
       }
       // OpenAPI v1.6 pulls and mounts the file during create, before returning success.
       await setOpen(db,reserved.message,{status:'running',binding:openAgent.binding,...remote});
-      return res.status(202).json({conversation_id:reserved.conv,mode:'open',status:'running'});
+      return res.status(202).json({conversation_id:reserved.conv,mode:'open',status:'running',...(intake?{intake:{reply:intake.reply,cards:intake.cards}}:{})});
       }finally{if(!keepUntilExpiry)staged?.release();}
     }
     const body=await tx(db,async c=>{
