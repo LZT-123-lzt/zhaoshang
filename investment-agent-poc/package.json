@@ -1,0 +1,30 @@
+{
+  "name": "investment-agent-poc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node demo.mjs",
+    "migrate": "node migrate.mjs",
+    "account": "node account.mjs",
+    "build": "node build.mjs",
+    "test": "node --test integration.test.mjs agent-open.test.mjs",
+    "test:browser": "node --test browser.test.mjs",
+    "agent:check": "node agent-check.mjs",
+    "kb:check": "node kb-check.mjs"
+  },
+  "dependencies": {
+    "docx": "9.5.1",
+    "express": "5.2.1",
+    "multer": "2.5.0",
+    "pg": "8.16.3"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
+    "playwright-core": "1.60.0"
+  }
+}
