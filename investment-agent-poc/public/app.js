@@ -10,7 +10,7 @@ const ROLE_NAMES={member:'组员',lead:'组长',ops:'综合组',minister:'部长
 const DECISION_COLORS={'一般项目':'p-gray','重点项目':'p-blue','重大项目':'p-red'};
 const PIE=['#2B4BE0','#4F6DE8','#8FA6F2'];
 const CITY_COORDS={长沙:[695,481],株洲:[748,573],湘潭:[715,573],衡阳:[645,765],邵阳:[437,700],岳阳:[755,232],常德:[478,300],张家界:[237,293],益阳:[600,413],郴州:[755,1010],永州:[470,878],怀化:[148,625],娄底:[548,597],湘西:[95,467]};
-const S={token:sessionStorage.getItem('investment_session'),user:null,groups:[],conv:null,project:null,detail:null,epoch:0,chatMode:'rules',kbArchive:false,pendingFile:null,badges:{},convs:[]};
+const S={token:sessionStorage.getItem('investment_session'),user:null,groups:[],conv:null,project:null,detail:null,epoch:0,chatMode:'rules',agentAttachments:false,kbArchive:false,pendingFile:null,badges:{},convs:[]};
 const readRoles=()=>['member','lead','ops','minister','executive'].includes(S.user?.role);
 const kbRole=()=>['member','lead','ops','minister'].includes(S.user?.role);
 const configRole=()=>['ops','minister'].includes(S.user?.role);
@@ -55,7 +55,7 @@ const I={
 /* ---------- 提示与请求 ---------- */
 let toastTimer;
 function toast(message){const e=$('#toast');e.textContent=message;e.classList.add('on');clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.classList.remove('on'),2600);}
-function signOut(){sessionStorage.removeItem('investment_session');S.token=null;S.user=null;S.conv=null;S.project=null;S.detail=null;S.groups=[];S.badges={};S.epoch++;closeModal();showLogin();}
+function signOut(){sessionStorage.removeItem('investment_session');S.token=null;S.user=null;S.conv=null;S.project=null;S.pendingFile=null;S.detail=null;S.groups=[];S.badges={};S.epoch++;closeModal();showLogin();}
 async function api(path,{method='GET',body,download=false}={}){
   const headers={};if(S.token)headers.Authorization=`Bearer ${S.token}`;
   if(body&&!(body instanceof FormData)){headers['Content-Type']='application/json';body=JSON.stringify(body);}
@@ -163,15 +163,17 @@ const prompts=[
 const modeNote=()=>S.chatMode==='open'?'智能体问答 · 输入将发送至智能体服务，请勿输入敏感信息':'本地规则问答 · Enter 发送 / Shift+Enter 换行';
 const archiveEnabled=()=>Boolean(S.kbArchive)&&['member','lead','ops','minister'].includes(S.user?.role);
 const archiveInput=`<input type="file" id="archive-input" accept=".md,.txt,.docx,.pdf" hidden>`;
-const archiveTools=()=>archiveEnabled()?`<button type="button" class="chat-tool" data-action="archive-file" title="附件：选择文件后手动存入知识库">${I.clip}</button><button type="button" class="chat-tool" data-action="archive-text" title="录入资料并存入知识库">${I.doc}</button>`:'';
+const canSendFile=()=>Boolean(S.agentAttachments&&!S.project);
+const archiveTools=()=>((canSendFile()||archiveEnabled())?`<button type="button" class="chat-tool" data-action="archive-file" aria-label="选择附件" title="选择附件">${I.clip}</button>`:'')+(archiveEnabled()?`<button type="button" class="chat-tool" data-action="archive-text" title="录入资料并存入知识库">${I.doc}</button>`:'');
 const pendingFileCard=()=>{
   const f=S.pendingFile;if(!f)return '';
-  return `<div class="archive-card"><div class="ac-main"><b>${esc(f.name)}</b><span>${fileSize(f.size)} · 待存入知识库</span></div><div class="ac-actions"><button type="button" class="btn dark" data-action="archive-submit-file">存入知识库</button><button type="button" class="btn" data-action="archive-clear">移除</button></div></div>`;
+  return `<div class="archive-card"><div class="ac-main"><b>${esc(f.name)}</b><span>${fileSize(f.size)} · ${canSendFile()?'点击发送会交给智能体解析并尝试归档，可同时输入问题':'待存入知识库'}</span></div><div class="ac-actions">${archiveEnabled()?'<button type="button" class="btn dark" data-action="archive-submit-file">仅存入知识库</button>':''}<button type="button" class="btn" data-action="archive-clear">移除</button></div></div>`;
 };
-function refreshArchiveSlot(){const slot=$('#archive-slot');if(slot)slot.innerHTML=pendingFileCard();}
+function refreshArchiveSlot(){const slot=$('#archive-slot');if(slot)slot.innerHTML=pendingFileCard();const box=$('#ask');if(box)box.required=!(canSendFile()&&S.pendingFile);}
 function composer({home=false}={}){
-  if(home)return `<form id="chat-form" class="composer2"><textarea id="ask" name="text" rows="3" maxlength="2000" required placeholder="说说你要办的事，比如：帮我录一个储能项目 / 这个项目要上哪个会"></textarea><div class="cbar">${archiveEnabled()?`<button type="button" class="tool" data-action="archive-file">${I.clip}附件</button><button type="button" class="tool" data-action="archive-text">${I.doc}录入资料</button>`:`<span class="tool">${I.clip}附件</span><span class="tool">${I.pic}图片</span>`}<span class="cbar-note">${modeNote()}</span><button class="send2" aria-label="发送" title="发送">${I.up}</button></div></form>${archiveInput}`;
-  return `<form id="chat-form" class="inner">${archiveTools()}<input id="ask" name="text" maxlength="2000" placeholder="继续问…" autocomplete="off" required><button class="send2" aria-label="发送" title="发送">${I.up}</button></form>${archiveInput}`;
+  const required=canSendFile()&&S.pendingFile?'':'required';
+  if(home)return `<form id="chat-form" class="composer2"><textarea id="ask" name="text" rows="3" maxlength="2000" ${required} placeholder="说说你要办的事，比如：帮我录一个储能项目 / 这个项目要上哪个会"></textarea><div class="cbar">${(canSendFile()||archiveEnabled())?`<button type="button" class="tool" data-action="archive-file">${I.clip}附件</button>`:''}${archiveEnabled()?`<button type="button" class="tool" data-action="archive-text">${I.doc}录入资料</button>`:''}<span class="cbar-note">${modeNote()}</span><button class="send2" aria-label="发送" title="发送">${I.up}</button></div></form>${archiveInput}`;
+  return `<form id="chat-form" class="inner">${archiveTools()}<input id="ask" name="text" maxlength="2000" placeholder="继续问…" autocomplete="off" ${required}><button class="send2" aria-label="发送" title="发送">${I.up}</button></form>${archiveInput}`;
 }
 function home(){
   if(S.user.role==='admin'){show('招商 AI',`<div class="page">${panel('管理账号','',`<p class="live-purpose">管理员不具备项目访问权限。账号维护通过部署命令执行。</p>`)}</div>`,'',{hideTopbar:true});return;}
@@ -278,7 +280,7 @@ function openArchiveText(){
     <div class="frow"><label for="a-title">标题</label><input id="a-title" class="live-input" maxlength="120" required placeholder="如：甲项目走访纪要-20261208"></div>
     <div class="frow"><label for="a-text">正文</label><textarea id="a-text" class="live-input" rows="8" required placeholder="粘贴资料正文…"></textarea></div>
     <div class="tlabel">预览</div><pre class="archive-preview" id="a-preview"></pre>
-    <p class="live-hint">普通聊天不会入库；点「存入知识库」才会创建归档任务。</p>
+    <p class="live-hint">在此填写的资料只有点「存入知识库」后才会提交。</p>
     <p class="live-error" role="alert"></p>
     <div class="live-line" style="justify-content:flex-end">${actBtn('close','取消')}<button class="btn dark">存入知识库</button></div>
   </form>`;
@@ -332,16 +334,21 @@ function appendBubble(name,text,{user=false,cards=[]}={}){
   }
   log.append(b);log.scrollTop=log.scrollHeight;
 }
-const chatShell=()=>`<div class="chatview"><div class="chatwrap" id="chat-log"></div><div class="chatbar">${composer()}</div></div>`;
+const chatShell=()=>`<div class="chatview"><div class="chatwrap" id="chat-log"></div><div class="chatbar"><div class="archive-slot" id="archive-slot">${pendingFileCard()}</div>${composer()}</div></div>`;
 async function sendChat(f){
-  const box=$('textarea',f)||$('input',f);const q=box.value.trim();if(!q)return;
-  if(!$('#chat-log')){S.conv=null;S.project=null;show('对话',chatShell(),'',{chat:true});f=$('#chat-form');}
+  const box=$('#ask',f),q=box.value.trim(),file=canSendFile()?S.pendingFile:null;if(!q&&!file)return;
+  if(!$('#chat-log')){S.conv=null;S.project=null;show('对话',chatShell(),'',{chat:true});f=$('#chat-form');$('#ask',f).value=q;}
   const btn=$('.send2',f);if(btn?.disabled)return;
-  const input=$('textarea',f)||$('input',f);if(btn)btn.disabled=true;input.value='';
-  appendBubble('我',q,{user:true});const epoch=S.epoch;
+  const input=$('#ask',f);if(btn)btn.disabled=true;
+  let body={text:q,conversation_id:S.conv,context:S.project?{project_id:S.project}:{}};
+  if(file){body=new FormData();body.append('text',q);body.append('attachment',file);if(S.conv)body.append('conversation_id',S.conv);}
+  const epoch=S.epoch;
   try{
-    const r=await api('/agent/chat',{method:'POST',body:{text:q,conversation_id:S.conv,context:S.project?{project_id:S.project}:{}}});
+    const r=await api('/agent/chat',{method:'POST',body});
     if(epoch!==S.epoch)return;S.conv=r.conversation_id;
+    if(input.value.trim()===q)input.value='';
+    if(file&&S.pendingFile===file){S.pendingFile=null;refreshArchiveSlot();}
+    appendBubble('我',file?[q,'附件：'+file.name].filter(Boolean).join('\n'):q,{user:true});
     window.history.replaceState(null,'','#/chat/'+r.conversation_id+(S.project?'?project='+S.project:''));
     void history().catch(()=>{});
     if(r.status==='running')await pollChat(S.conv,epoch,true);
@@ -774,7 +781,7 @@ async function handle(el){
   switch(action){
     case 'close':closeModal();break;
     case 'fill':{const box=$('#ask');if(box){box.value=el.dataset.value;box.focus();}break;}
-    case 'archive-file':{if(!archiveEnabled()){toast('知识库归档尚未启用');break;}const input=$('#archive-input');if(input)input.click();break;}
+    case 'archive-file':{if(!canSendFile()&&!archiveEnabled()){toast('附件接入尚未启用');break;}const input=$('#archive-input');if(input)input.click();break;}
     case 'archive-text':if(!archiveEnabled()){toast('知识库归档尚未启用');break;}openArchiveText();break;
     case 'archive-clear':S.pendingFile=null;refreshArchiveSlot();break;
     case 'archive-submit-file':await submitArchiveFile();break;
@@ -857,14 +864,14 @@ document.addEventListener('click',async e=>{
   const hrefEl=e.target.closest('[data-href]');
   if(hrefEl&&hrefEl.dataset.href)location.hash=hrefEl.dataset.href;
 });
-window.addEventListener('hashchange',render);
+window.addEventListener('hashchange',()=>{S.pendingFile=null;void render();});
 
 async function boot(){
   if(!S.token){showLogin();return;}
   try{
-    S.user=await api('/me');S.chatMode='rules';S.kbArchive=false;
+    S.user=await api('/me');S.chatMode='rules';S.agentAttachments=false;S.kbArchive=false;
     if(!location.hash||location.hash==='#')window.history.replaceState(null,'','#/home');
-    if(S.user.role!=='admin')S.chatMode=(await api('/agent/settings')).mode;
+    if(S.user.role!=='admin'){const settings=await api('/agent/settings');S.chatMode=settings.mode;S.agentAttachments=settings.attachments===true;}
     if(S.user.role!=='admin'){try{S.kbArchive=Boolean((await api('/kb/archive/settings')).enabled);}catch{S.kbArchive=false;}}
     side();
     await Promise.all([render(),history()]);

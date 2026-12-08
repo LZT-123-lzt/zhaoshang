@@ -5,6 +5,7 @@ import {randomBytes,createHash} from 'node:crypto';
 import {Document, Packer, Paragraph, HeadingLevel} from 'docx';
 import {pool,tx,digest,verifyPassword} from './db.mjs';
 import {loadOpenAgent} from './agent-open.mjs';
+import {MAX_AGENT_FILE,validateAgentFile,createAgentAttachmentStore,attachmentPrompt} from './agent-attachments.mjs';
 import {loadKbArchive,processKbArchive,sanitizeFileName,fileExtension,KB_EXTENSIONS,KB_MIME,MAX_KB_BYTES} from './kb-archive.mjs';
 import {extractProject} from './intake.mjs';
 import {STAGES,LEVELS,groupRole,canView,canEdit,canAdvance,decision,category} from './rules.mjs';
@@ -137,11 +138,17 @@ function fileInput(req) {
   const f=req.file; requireThat(f?.size&&/\.(pdf|docx|xlsx|txt|csv)$/i.test(f.originalname),bad('请选择非空的 PDF、DOCX、XLSX、TXT 或 CSV 文件（上限 10 MB）'));
   return [text(f.originalname,200),f.buffer];
 }
-export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,kbArchive=null}={}) {
+export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,kbArchive=null,agentAttachments=null}={}) {
   const app=express(); app.disable('x-powered-by');
   app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"}); if(req.path.startsWith('/api/'))res.set('Cache-Control','no-store');next();});
   app.use(express.json({limit:'64kb'}));
   app.get('/health',async(req,res)=>{await db.query('SELECT 1');res.json({ok:true});});
+  app.get('/open-attachment/:key/:alias',(req,res)=>{
+    res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; sandbox"});
+    const file=agentAttachments?.get(req.params.key,req.params.alias);
+    if(!file)return res.sendStatus(404);
+    return res.attachment(req.params.alias).type('application/octet-stream').send(file.bytes);
+  });
   const runs=new Map();
   app.post('/api/login',async(req,res)=>{
     const login=text(req.body?.login,64).toLowerCase(), password=text(req.body?.password,128); const key=req.ip;
@@ -368,7 +375,7 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
     });
     res.json({ok:true,pinned:b.pinned});
   });
-  app.get('/api/conversations/:id',async(req,res)=>{const c=await first(db,'SELECT id FROM conversation WHERE id=$1 AND user_id=$2',[id(req.params.id),req.user.id]);requireThat(c,missing());const scope=await chatProject(db,c.id);if(scope)await project(db,req.user,scope.project_id);res.json(await all(db,'SELECT role,content,data FROM message WHERE conversation_id=$1 ORDER BY id',[c.id]));});
+  app.get('/api/conversations/:id',async(req,res)=>{const c=await first(db,'SELECT id FROM conversation WHERE id=$1 AND user_id=$2',[id(req.params.id),req.user.id]);requireThat(c,missing());const scope=await chatProject(db,c.id);if(scope)await project(db,req.user,scope.project_id);res.json(await all(db,"SELECT role,content,data - 'open' AS data FROM message WHERE conversation_id=$1 ORDER BY id",[c.id]));});
   const chatRoles=['member','lead','ops','minister','executive'];
   const ownedConversation=(c,u,conv,lock=false)=>first(c,'SELECT id FROM conversation WHERE id=$1 AND user_id=$2'+(lock?' FOR UPDATE':''),[id(conv),u.id]);
   const archiveRoles=['member','lead','ops','minister'];
@@ -431,11 +438,14 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
     requireThat(row,missing());res.json(archiveView(row));
   });
   const latestOpen=(c,conv)=>first(c,"SELECT id,data,created_at FROM message WHERE conversation_id=$1 AND role='user' AND data ? 'open' ORDER BY id DESC LIMIT 1",[conv]);
-  const setOpen=(c,id,open)=>c.query("UPDATE message SET data=jsonb_build_object('open',$1::jsonb) WHERE id=$2",[JSON.stringify(open),id]);
+  const setOpen=(c,id,open)=>c.query("UPDATE message SET data=data || jsonb_build_object('open',$1::jsonb) WHERE id=$2",[JSON.stringify(open),id]);
+  const multipartChat=multer({storage:multer.memoryStorage(),limits:{fileSize:MAX_AGENT_FILE,files:1,fields:2,fieldSize:8192},defParamCharset:'utf8'}).single('attachment');
+  const attachmentEnabled=u=>Boolean(agentAttachments&&openAgent&&archiveRoles.includes(u.role));
+  const unverifiedArchive='该轮附件的入库结果未独立核实，智能体回复不代表已入库或已可检索。';
   const inProgress=x=>['submitting','running'].includes(x?.status);
   const recentSubmission=x=>Date.now()-new Date(x.created_at).getTime()<45000;
   function progress(row){const status=row?.data.open?.status;return inProgress(row?.data.open)?{status}:null;}
-  app.get('/api/agent/settings',(req,res)=>{roles(req.user,...chatRoles);res.json({mode:openAgent?'open':'rules'});});
+  app.get('/api/agent/settings',(req,res)=>{roles(req.user,...chatRoles);res.json({mode:openAgent?'open':'rules',attachments:attachmentEnabled(req.user)});});
   app.post('/api/agent/chat/status',async(req,res)=>{
     const u=req.user,conv=id(req.body?.conversation_id);roles(u,...chatRoles);
     requireThat(await ownedConversation(db,u,conv),missing());
@@ -452,6 +462,7 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
       }
     }
     if(result.status==='running')return res.json(result);
+    if(row.data.attachmentName)result={...result,reply:`${result.reply}\n\n${unverifiedArchive}`};
     const saved=await tx(db,async c=>{
       requireThat(await ownedConversation(c,u,conv,true),missing());
       const current=await latestOpen(c,conv);
@@ -461,14 +472,28 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
       await audit(c,u,'agent.open.finish','conversation',conv,{status:result.status});return true;
     });res.json(saved?result:{status:'idle'});
   });
-  app.post('/api/agent/chat',async(req,res)=>{
-    const u=req.user,b=req.body||{}, question=text(b.text,2000);roles(u,...chatRoles);
+  app.post('/api/agent/chat',(req,res,next)=>{
+    if(!req.is('multipart/form-data'))return next();
+    roles(req.user,...archiveRoles);
+    if(!attachmentEnabled(req.user))return res.status(503).json({code:50302,message:'智能体附件接入尚未启用'});
+    return multipartChat(req,res,next);
+  },async(req,res)=>{
+    const u=req.user,b=req.body||{};roles(u,...chatRoles);
+    const multipart=req.is('multipart/form-data'),file=multipart?validateAgentFile(req.file):null;
+    if(multipart)requireThat(file,bad('请选择有效的 MD、TXT、PDF 或 DOCX 文件（单份不超过 5 MB）'));
+    const input=file&&[undefined,''].includes(b.text?.trim?.())?'':text(b.text,2000);
+    const question=input||'请简要说明这份附件的内容。';
     const scope=b.conversation_id?await (async()=>{const c=await ownedConversation(db,u,b.conversation_id);requireThat(c,missing());return chatProject(db,c.id);})():null;
     const requestedProject=b.context?.project_id||null;
     requireThat(!scope||!requestedProject||id(requestedProject)===id(scope.project_id),conflict('请为其他项目开启新对话'));
     const projectId=scope?.project_id||requestedProject;
+    if(file)requireThat(!projectId,conflict('项目对话不向外部发送附件，请开启普通对话'));
     // Project-scoped facts, attachments, prior messages and project identifiers stay local.
     if(openAgent&&!projectId){
+      const staged=file?agentAttachments.stage(file):null;
+      if(file&&!staged)return res.status(503).json({code:50303,message:'附件通道繁忙，请稍后再发送'});
+      let keepUntilExpiry=false;
+      try{
       const reserved=await tx(db,async c=>{
         let conv=b.conversation_id?await ownedConversation(c,u,b.conversation_id,true):null;
         requireThat(!b.conversation_id||conv,missing());
@@ -479,15 +504,17 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
         const previousOpen=previous?.data.open;
         const session=previousOpen?.binding===openAgent.binding?previousOpen.session:undefined;
         const requestId=randomBytes(16).toString('hex');
-        const {id:message}=await first(c,"INSERT INTO message(conversation_id,role,content,data) VALUES($1,'user',$2,$3) RETURNING id",[conv.id,question,{open:{status:'submitting',binding:openAgent.binding,session}}]);
+        const messageText=file?[input,`附件：${file.name}`].filter(Boolean).join('\n'):question;
+        const {id:message}=await first(c,"INSERT INTO message(conversation_id,role,content,data) VALUES($1,'user',$2,$3) RETURNING id",[conv.id,messageText,{...(file?{attachmentName:file.name}:{}),open:{status:'submitting',binding:openAgent.binding,session}}]);
         await audit(c,u,'agent.open.request','conversation',conv.id);
         return {conv:conv.id,message,session,requestId};
       });
       if(reserved.existing)return res.status(409).json({code:40901,message:'上一轮智能体请求还未结束，请先查看该轮结果'});
       let remote;
-      try{remote=await openAgent.start({userId:u.id,question,session:reserved.session,requestId:reserved.requestId});}
+      try{remote=await openAgent.start({userId:u.id,question:file?attachmentPrompt(input):question,session:reserved.session,requestId:reserved.requestId,...(staged?{attachment:staged.attachment}:{})});}
       catch(e){
-        const reply=e.reason==='rejected'?'智能体拒绝了请求，请联系管理员检查接入配置。':'未能确认智能体是否已收到请求，请稍后查看或手动重试。';
+        keepUntilExpiry=e.reason!=='rejected';
+        const reply=e.upstreamCode===40009?'平台未接收附件，请检查附件能力和下载地址。':e.reason==='rejected'?'智能体拒绝了请求，请联系管理员检查接入配置。':file?'未能确认智能体是否收到附件，请先核对入库结果，不要立即重复发送。':'未能确认智能体是否已收到请求，请稍后查看或手动重试。';
         await tx(db,async c=>{
           await ownedConversation(c,u,reserved.conv,true);
           await setOpen(c,reserved.message,{status:'failed',binding:openAgent.binding,session:reserved.session});
@@ -495,8 +522,10 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
           await audit(c,u,'agent.open.finish','conversation',reserved.conv,{status:'failed',reason:e.reason,...(e.upstreamCode?{code:e.upstreamCode}:{})});
         });return res.json({conversation_id:reserved.conv,mode:'open',status:'failed',reply,cards:[]});
       }
+      // OpenAPI v1.6 pulls and mounts the file during create, before returning success.
       await setOpen(db,reserved.message,{status:'running',binding:openAgent.binding,...remote});
       return res.status(202).json({conversation_id:reserved.conv,mode:'open',status:'running'});
+      }finally{if(!keepUntilExpiry)staged?.release();}
     }
     const body=await tx(db,async c=>{
       let conv=b.conversation_id?await ownedConversation(c,u,b.conversation_id,true):null;
@@ -540,7 +569,10 @@ export async function processReport(db) {
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   const db=pool(); const target=process.env.DASHBOARD_TARGET?decimal(process.env.DASHBOARD_TARGET,0):null;
   const kbArchive=loadKbArchive();
-  const app=createApp(db,{dashboardTarget:target,openAgent:loadOpenAgent(),kbArchive});
+  const openAgent=loadOpenAgent();
+  if(process.env.MAI_OPEN_ATTACHMENT_ORIGIN&&openAgent&&!openAgent.origin.startsWith('https://'))throw new Error('发送对话附件要求智能体接入地址使用 HTTPS');
+  const agentAttachments=openAgent?createAgentAttachmentStore(process.env.MAI_OPEN_ATTACHMENT_ORIGIN):null;
+  const app=createApp(db,{dashboardTarget:target,openAgent,kbArchive,agentAttachments});
   const interval=setInterval(()=>processReport(db).catch(e=>console.error('report worker',e.message)),1000);interval.unref();
   const kbInterval=setInterval(()=>processKbArchive(db,kbArchive).catch(e=>console.error('kb archive worker',e.message)),2000);kbInterval.unref();
   app.listen(Number(process.env.PORT||3000),process.env.HOST||'127.0.0.1',()=>console.log('招商智能体服务已启动'));

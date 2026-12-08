@@ -48,8 +48,8 @@ export function loadOpenAgent(env=process.env, fetcher=fetch){
   return {
     binding,
     origin,
-    async start({userId,question,session,requestId}){
-      const out=await post(PATHS.create,{biz_user_id:actor(userId),content:question,biz_demand_id:requestId,sync:false,stream_output:false,...(session?{session_code:session}:{})});
+    async start({userId,question,session,requestId,attachment}){
+      const out=await post(PATHS.create,{biz_user_id:actor(userId),content:question,biz_demand_id:requestId,sync:false,stream_output:false,...(session?{session_code:session}:{}),...(attachment?{attachments:[attachment]}:{})});
       if(!refOk(out)||(session&&out.session_code!==session))throw error('format');
       return {session:out.session_code,demand:out.demand_id};
     },
