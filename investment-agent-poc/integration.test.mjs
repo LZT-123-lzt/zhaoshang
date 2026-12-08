@@ -210,12 +210,12 @@ test('知识库归档：文字/文件上传、查重、回执与幂等',async()=
   const duplicate=await write('/conversations/'+cid+'/archive-jobs','lead',textArchive('req-text-0002','Archive Note 01','另一份正文'),202);
   assert.equal(await processKbArchive(db,kbAdapter),true);
   assert.equal((await read('/conversations/'+cid+'/archive-jobs/'+duplicate.jobRef,'lead')).status,'duplicate');
-  const fileForm=new FormData();fileForm.set('requestKey','req-file-0001');fileForm.set('file',new Blob(['验收附件内容'],{type:'text/plain'}),'acceptance.txt');
+  const fileForm=new FormData();fileForm.set('requestKey','req-file-0001');fileForm.set('file',new Blob(['验收附件内容'],{type:'text/markdown'}),'acceptance.md');
   const fileJob=await write('/conversations/'+cid+'/archive-jobs','lead',fileForm,202);
   assert.equal(await processKbArchive(db,kbAdapter),true);
   assert.equal((await read('/conversations/'+cid+'/archive-jobs/'+fileJob.jobRef,'lead')).status,'stored');
   assert.equal(kbState.uploads,2);
-  assert.ok(kbState.names.includes('acceptance.txt'));
+  assert.ok(kbState.names.includes('acceptance.md'));
   kbState.fail=true;
   const failed=await write('/conversations/'+cid+'/archive-jobs','lead',textArchive('req-text-0003','Archive Note 02','失败正文'),202);
   assert.equal(await processKbArchive(db,kbAdapter),true);

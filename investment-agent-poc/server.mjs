@@ -397,7 +397,7 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
     if(req.file){
       kind='file';name=sanitizeFileName(req.file.originalname);
       const ext=fileExtension(name);
-      requireThat(KB_EXTENSIONS.includes(ext),bad('仅支持 md / txt / docx / pdf 文件'));
+      requireThat(KB_EXTENSIONS.includes(ext),bad('仅支持 md / docx / pdf 文件'));
       requireThat(req.file.size>0&&req.file.size<=MAX_KB_BYTES,bad('文件不能超过 5 MB'));
       mime=KB_MIME[ext]||req.file.mimetype||'application/octet-stream';bytes=req.file.buffer;
     }else{

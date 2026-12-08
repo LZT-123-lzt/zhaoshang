@@ -162,7 +162,7 @@ const prompts=[
 ];
 const modeNote=()=>S.chatMode==='open'?'智能体问答 · 输入将发送至智能体服务，请勿输入敏感信息':'本地规则问答 · Enter 发送 / Shift+Enter 换行';
 const archiveEnabled=()=>Boolean(S.kbArchive)&&['member','lead','ops','minister'].includes(S.user?.role);
-const archiveInput=`<input type="file" id="archive-input" accept=".md,.txt,.docx,.pdf" hidden>`;
+const archiveInput=`<input type="file" id="archive-input" accept=".md,.docx,.pdf" hidden>`;
 const canSendFile=()=>Boolean(S.agentAttachments&&!S.project);
 const archiveTools=()=>((canSendFile()||archiveEnabled())?`<button type="button" class="chat-tool" data-action="archive-file" aria-label="选择附件" title="选择附件">${I.clip}</button>`:'')+(archiveEnabled()?`<button type="button" class="chat-tool" data-action="archive-text" title="录入资料并存入知识库">${I.doc}</button>`:'');
 const pendingFileCard=()=>{
@@ -841,7 +841,7 @@ document.addEventListener('change',e=>{
   if(e.target.id==='archive-input'){
     const file=e.target.files&&e.target.files[0];e.target.value='';
     if(!file)return;
-    if(!/\.(md|txt|docx|pdf)$/i.test(file.name)){toast('仅支持 md / txt / docx / pdf 文件');return;}
+    if(!/\.(md|docx|pdf)$/i.test(file.name)){toast('仅支持 md / docx / pdf 文件');return;}
     if(file.size>5*1024*1024){toast('文件不能超过 5 MB');return;}
     S.pendingFile=file;refreshArchiveSlot();return;
   }

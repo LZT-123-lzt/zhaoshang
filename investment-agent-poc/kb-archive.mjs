@@ -5,8 +5,8 @@ import {tx} from './db.mjs';
 const first=async(db,sql,args=[])=>(await db.query(sql,args)).rows[0];
 
 export const MAX_KB_BYTES=5*1024*1024;
-export const KB_EXTENSIONS=['.md','.txt','.docx','.pdf'];
-export const KB_MIME={'.md':'text/markdown','.txt':'text/plain','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.pdf':'application/pdf'};
+export const KB_EXTENSIONS=['.md','.docx','.pdf'];
+export const KB_MIME={'.md':'text/markdown','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.pdf':'application/pdf'};
 
 const fail=(reason,message,extra={})=>Object.assign(new Error(message),{reason,...extra});
 
@@ -114,8 +114,11 @@ export function loadKbArchive(env=process.env,{fetcher=fetch}={}){
       const data=body.data??body;
       if(data&&typeof data.succeeded_count!=='undefined'&&Number(data.succeeded_count)!==1)throw fail('rejected','知识库上传未返回单文件成功');
       const itemId=data?.item_id??data?.id??data?.file_id??data?.items?.[0]?.id??null;
-      if(itemId===null||itemId===undefined)throw fail('upload_unknown','知识库上传响应缺少文件标识，结果待核对');
-      return {itemId:String(itemId)};
+      // 平台上传为异步解析：成功时可能尚无 item_id（parse_status=processing），以 success/accepted/status 判定。
+      const accepted=Boolean(data&&(data.success===true||data.accepted===true||data.status===2||data.parse_status==='processing'));
+      if(itemId!==null&&itemId!==undefined)return {itemId:String(itemId)};
+      if(accepted)return {itemId:''};
+      throw fail('upload_unknown','知识库上传响应缺少文件标识，结果待核对');
     }
   };
 }
