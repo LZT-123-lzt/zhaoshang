@@ -1,4 +1,6 @@
-export const STAGES=['项目研判','初步联系','深入沟通','上会','签约投产'];
+export const STAGES=['项目录入','项目研判','初步联系','深入沟通','上会','签约投产'];
+export const DRAFT_STAGES=['项目录入','项目研判','初步联系'];
+export const FORMAL_STAGES=['深入沟通','上会','签约投产'];
 export const LEVELS=['一般项目','重点项目','重大项目'];
 export const groupRole=u=>['member','lead'].includes(u.role);
 export const canView=(u,p)=>groupRole(u)?u.group_id===p.group_id:['ops','minister','executive'].includes(u.role);

@@ -55,7 +55,7 @@ test('浏览器登录、建档、刷新持久化、编辑留痕',async()=>{
     await p.getByLabel('投资主体',{exact:true}).fill('联调主体');
     await p.getByLabel('来源城市').fill('株洲');await p.getByLabel('投资额（亿元）').fill('2.50');
     await p.getByRole('button',{name:'保存',exact:true}).click();
-    await p.getByText('决策路径',{exact:true}).waitFor();await p.getByText('重点项目',{exact:true}).waitFor();
+    await p.getByText('决策路径',{exact:true}).waitFor();await p.getByText('重点项目',{exact:true}).waitFor();await p.getByText('草稿',{exact:true}).waitFor();
     await p.reload();await p.locator('.ptitle').filter({hasText:'浏览器联调专用项目'}).waitFor();
     await p.getByRole('button',{name:'编辑',exact:true}).click();
     await p.getByLabel('投资额（亿元）').fill('5');await p.getByLabel('变更原因').fill('浏览器验证审计');await p.getByRole('button',{name:'保存',exact:true}).click();

@@ -8,7 +8,7 @@ import {loadOpenAgent} from './agent-open.mjs';
 import {MAX_AGENT_FILE,validateAgentFile,createAgentAttachmentStore,attachmentPrompt} from './agent-attachments.mjs';
 import {loadKbArchive,processKbArchive,sanitizeFileName,fileExtension,KB_EXTENSIONS,KB_MIME,MAX_KB_BYTES} from './kb-archive.mjs';
 import {extractProject} from './intake.mjs';
-import {STAGES,LEVELS,groupRole,canView,canEdit,canAdvance,decision,category} from './rules.mjs';
+import {STAGES,LEVELS,DRAFT_STAGES,groupRole,canView,canEdit,canAdvance,decision,category} from './rules.mjs';
 const err=(status,code,msg,details)=>Object.assign(Error(msg),{status,code,details});
 const requireThat=(condition,error)=>{if(!condition) throw error;};
 const bad=msg=>err(400,40001,msg), denied=()=>err(403,40301,'没有权限执行此操作'), missing=()=>err(404,40401,'记录不存在'), conflict=msg=>err(409,40901,msg);
@@ -38,7 +38,7 @@ const stageLabel=(p,d)=>p.stage!=='上会'?p.stage:d.current==='项目签约'?'�
 function present(p,u,meet=[]) {
   const {id,name,industry,group_name,owner_name,owner_id,group_id,company_name,source_type,recommend_by,origin_city,apply_entity,category,stage,terminate_reason,days,version}=p;
   const d=decision(p,meet);
-  return {id,code:'PRJ-'+new Date(p.created_at).getUTCFullYear()+'-'+String(id).padStart(3,'0'),name,industry,group_name,owner_name,owner_id,group_id,company_name,source_type,recommend_by,origin_city,apply_entity,category,stage,stage_label:stageLabel(p,d),terminate_reason,days,version,three_major:p.three_major,cycle:p.cycle,created_at:p.created_at,updated_at:p.updated_at,stage_at:p.stage_at,policy_need:p.policy_need,site_need:p.site_need,scene_need:p.scene_need,invest_amount:p.invest_amount===null?null:Number(p.invest_amount),land_area:Number(p.land_area),fund_flag:p.fund_flag,fund_amount:p.fund_amount===null?null:Number(p.fund_amount),meetings:meet.length,decision_ready:!(p.invest_amount===null&&Number(p.land_area)===0&&!p.fund_flag),decision:d,permissions:{edit:canEdit(u,p),advance:canAdvance(u,p),meeting:u.role==='minister',override:u.role==='minister'}};
+  return {id,code:'PRJ-'+new Date(p.created_at).getUTCFullYear()+'-'+String(id).padStart(3,'0'),name,industry,group_name,owner_name,owner_id,group_id,company_name,source_type,recommend_by,origin_city,apply_entity,category,stage,stage_label:stageLabel(p,d),draft:DRAFT_STAGES.includes(stage),formal_at:p.formal_at??null,terminate_reason,days,version,three_major:p.three_major,cycle:p.cycle,created_at:p.created_at,updated_at:p.updated_at,stage_at:p.stage_at,policy_need:p.policy_need,site_need:p.site_need,scene_need:p.scene_need,invest_amount:p.invest_amount===null?null:Number(p.invest_amount),land_area:Number(p.land_area),fund_flag:p.fund_flag,fund_amount:p.fund_amount===null?null:Number(p.fund_amount),meetings:meet.length,decision_ready:!(p.invest_amount===null&&Number(p.land_area)===0&&!p.fund_flag),decision:d,permissions:{edit:canEdit(u,p),advance:canAdvance(u,p),meeting:u.role==='minister',override:u.role==='minister'}};
 }
 function values(b,p={},allowBlank=false) {
   const g=k=>Object.hasOwn(b,k)?b[k]:p[k];
@@ -77,7 +77,7 @@ async function newProject(c,u,b,{allowBlank=false,dialog=null}={}) {
   }
   const fields={...v,group_id,owner_id,company_id:companyId,created_by:u.id}; const keys=Object.keys(fields);
   const result=await first(c,`INSERT INTO project(${keys.join(',')}) VALUES (${keys.map((_,i)=>'$'+(i+1)).join(',')}) RETURNING id`,Object.values(fields));
-  await event(c,result,u,'建档',dup?'确认同名新建':'首次录入',{to:'项目研判',...(dialog?{dialog}:{})}); await audit(c,u,'project.create','project',result.id); return project(c,u,result.id);
+  await event(c,result,u,'建档',dup?'确认同名新建':'首次录入',{to:'项目录入',...(dialog?{dialog}:{})}); await audit(c,u,'project.create','project',result.id); return project(c,u,result.id);
 }
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:10*1024*1024,files:1,fields:4},defParamCharset:'utf8'}).single('file');
 // 对话录入：只写入文本中明确出现的信息；识别不到的字段留空，不做任何推测。
@@ -107,7 +107,8 @@ async function projectFromChat(c,u,question){
     const created=await newProject(c,u,{
       name:x.name,company_name:x.company,industry:x.industry,origin_city:x.origin_city,source_type:'主动挖掘',
       invest_amount:x.invest_amount,land_area:x.land_area,fund_flag:x.fund_flag,fund_amount:x.fund_amount,
-      apply_entity:x.applyEntity,site_need:x.site_need,category:x.category,group_id:group.id,owner_id:ownerId
+      apply_entity:x.applyEntity,policy_need:x.policy_need,site_need:x.site_need,scene_need:x.scene_need,
+      category:x.category,group_id:group.id,owner_id:ownerId
     },{allowBlank:true});
     await c.query('RELEASE SAVEPOINT chat_intake');
     const d=decision(created,[]),code='PRJ-'+new Date(created.created_at).getUTCFullYear()+'-'+String(created.id).padStart(3,'0');
@@ -115,17 +116,21 @@ async function projectFromChat(c,u,question){
     const landText=Number(created.land_area)>0?`${Number(created.land_area)} 亩`:'未填写';
     const fundText=created.fund_flag?`${Number(created.fund_amount).toFixed(2)} 亿元`:'未填写 / 未涉基金';
     const unknown=created.invest_amount===null&&Number(created.land_area)===0&&!created.fund_flag;
-    const groupNote=!groupRole(u)&&!x.industry&&!groupHint?'（系统默认，未指定产业组）':'';
+    const categoryText=created.category?`${created.category}${x.category&&x.category===created.category?'（按本轮指定）':''}`:'未填写';
+    const groupNote=!groupRole(u)&&!x.industry&&!groupHint?'（系统默认，未指定产业组）':(groupRole(u)&&!x.industry?'（产业未识别，暂挂该组）':'');
     const ownerNote=!groupRole(u)&&!namedOwner?'（默认承接，可在编辑中改派）':'';
+    const needs=[created.policy_need?'政策（'+created.policy_need+'）':'',created.site_need?'场地（'+created.site_need+'）':'',created.scene_need?'场景（'+created.scene_need+'）':''].filter(Boolean).join('；');
     const lines=[
       created.name?`已按对话创建项目：${created.name}`:'已创建空白项目（没有填写任何推测信息）',
       `项目编号 ${code} · ${created.group_name}${groupNote} · 负责人 ${created.owner_name}${ownerNote}`,
       `项目名称：${created.name||'未填写'} · 投资主体：${created.company_name||'未填写'}`,
-      `产业：${created.industry||'未填写'} · 来源地：${created.origin_city||'未填写'}`,
+      `项目分类：${categoryText} · 产业：${created.industry||'未填写'} · 来源地：${created.origin_city||'未填写'}`,
       `投资额：${investText} · 用地：${landText} · 涉基金：${fundText}`,
+      needs?`核心诉求：${needs}`:null,
       unknown?'决策层级：信息不足，待补全投资额 / 用地 / 基金后再判定':`决策类型：${d.type}（${d.path.join(' → ')}，按已填信息判定）`,
+      '当前状态：草稿（项目录入），初步联系完成并确认入库后才进入正式台账。',
       '未识别到的字段保持空白，没有推测或补造；可点击卡片进入详情补全，修改会留痕。'
-    ];
+    ].filter(Boolean);
     const reply=lines.join('\n');
     await c.query("UPDATE project_event SET data=data||jsonb_build_object('dialog',$1::jsonb) WHERE project_id=$2 AND kind='建档'",[JSON.stringify([{role:'user',text:question},{role:'assistant',text:reply}]),created.id]);
     return {created:true,reply,cards:[{project_id:created.id,title:created.name||'未命名项目（待补全）'}]};
@@ -190,6 +195,8 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
     if(q.q) param("(strpos(lower(p.name),lower(?))>0 OR strpos(lower(u.name),lower(?))>0)",text(q.q,120));
     if(q.fund==='1') cond.push('p.fund_flag'); if(q.land==='1') cond.push('p.land_area>20'); if(q.over==='1') cond.push("p.stage_at<=now()-interval '18 days' AND p.terminate_reason IS NULL AND p.stage<>'签约投产'");
     if(q.reserve==='1') cond.push('p.terminate_reason IS NOT NULL'); else if(q.reserve!=='all') cond.push('p.terminate_reason IS NULL');
+    if(q.state==='draft') cond.push("p.stage IN ('项目录入','项目研判','初步联系')");
+    else if(q.state==='formal') cond.push("p.stage IN ('深入沟通','上会','签约投产')");
     const ranges={s:'p.invest_amount<0.5',m:'p.invest_amount>=0.5 AND p.invest_amount<2',l:'p.invest_amount>=2 AND p.invest_amount<5',x:'p.invest_amount>=5'}; if(Object.hasOwn(ranges,q.amt))cond.push(ranges[q.amt]);
     const order={inv:'p.invest_amount DESC NULLS LAST,p.id DESC',days:'p.stage_at ASC,p.id DESC',name:'p.name ASC,p.id DESC'}[q.sort]||'p.id DESC';
     let rows=await all(db,projectSql+' WHERE '+cond.join(' AND ')+' ORDER BY '+order,args); if(q.type) rows=rows.filter(p=>decision(p).type===q.type);
@@ -265,24 +272,39 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
     const u=req.user,b=req.body||{},reason=text(b.reason); const action=b.action||'next';
     const result=await tx(db,async c=>{
       const p=await project(c,u,req.params.id,true); requireThat(canAdvance(u,p),denied());
-      let stage=p.stage, terminated=p.terminate_reason, cycle=p.cycle;
+      let stage=p.stage, terminated=p.terminate_reason, cycle=p.cycle, resetFormal=false;
       switch(action){
-        case 'revive':roles(u,'minister');requireThat(terminated,conflict('仅终止项目可以复活'));stage=STAGES[0];terminated=null;cycle++;break;
+        case 'revive':roles(u,'minister');requireThat(terminated,conflict('仅终止项目可以复活'));stage=STAGES[0];terminated=null;cycle++;resetFormal=true;break;
         case 'terminate':requireThat(!terminated&&['企业放弃','条件不符','不可抗力','其他'].includes(b.terminate_reason),bad('请选择终止原因'));terminated=b.terminate_reason;break;
-        case 'return':roles(u,'minister');requireThat(!terminated&&stage===STAGES[3]&&(await meetings(c,p)).some(m=>m.outcome==='不通过'),conflict('仅会议不通过时可退回'));stage=STAGES[2];cycle++;break;
+        case 'return':roles(u,'minister');requireThat(!terminated&&stage===STAGES[4]&&(await meetings(c,p)).some(m=>m.outcome==='不通过'),conflict('仅会议不通过时可退回'));stage=STAGES[3];cycle++;break;
         case 'next': {
-          requireThat(!terminated&&stage!==STAGES[4],conflict('当前节点不可推进'));const d=decision(p,await meetings(c,p));
-          if(stage===STAGES[0])requireThat(await first(c,"SELECT 1 FROM report WHERE project_id=$1 AND status='已确认' AND content->>'project_version'=$2 AND version=(SELECT max(version) FROM report WHERE project_id=$1)",[p.id,String(p.version)]),conflict('最新研判报告须经部长确认'));
-          if(stage===STAGES[1])requireThat(await first(c,"SELECT 1 FROM project_event WHERE project_id=$1 AND kind='对接记录' AND created_at>= $2",[p.id,p.stage_at]),conflict('至少录入一条本阶段对接记录'));
-          if(stage===STAGES[2]){await c.query('LOCK TABLE material_item IN SHARE MODE');const ms=await materialState(c,p);requireThat(ms.configured&&!ms.missing.length,err(409,40902,ms.configured?'上会材料未齐备':'上会材料清单尚未配置完整',ms));}
-          if(stage===STAGES[3]) requireThat(d.signable,conflict('须完成全部必经会议和纪要方可签约'));
+          requireThat(!terminated&&stage!==STAGES[5],conflict('当前节点不可推进'));const d=decision(p,await meetings(c,p));
+          if(stage===STAGES[0])requireThat(String(p.name||'').trim(),conflict('请先补全项目名称再进入项目研判'));
+          if(stage===STAGES[1])requireThat(await first(c,"SELECT 1 FROM report WHERE project_id=$1 AND status='已确认' AND content->>'project_version'=$2 AND version=(SELECT max(version) FROM report WHERE project_id=$1)",[p.id,String(p.version)]),conflict('最新研判报告须经部长确认'));
+          if(stage===STAGES[2])throw conflict('初步联系完成后请点「确认入库」，由组长确认进入正式台账');
+          if(stage===STAGES[3]){await c.query('LOCK TABLE material_item IN SHARE MODE');const ms=await materialState(c,p);requireThat(ms.configured&&!ms.missing.length,err(409,40902,ms.configured?'上会材料未齐备':'上会材料清单尚未配置完整',ms));}
+          if(stage===STAGES[4]) requireThat(d.signable,conflict('须完成全部必经会议和纪要方可签约'));
           stage=STAGES[STAGES.indexOf(stage)+1];break;
         }
         default:throw bad('操作无效');
       }
-      await c.query('UPDATE project SET stage=$1,terminate_reason=$2,cycle=$3,version=version+1,updated_at=now(),stage_at=now() WHERE id=$4',[stage,terminated,cycle,p.id]);
-      const actionBase=action==='terminate'?`终止项目（${terminated}）`:action==='revive'?'复活项目：重新回到项目研判':action==='return'?'退回深入沟通':'推进到下一阶段';
+      await c.query('UPDATE project SET stage=$1,terminate_reason=$2,cycle=$3,formal_at=CASE WHEN $5::boolean THEN NULL ELSE formal_at END,version=version+1,updated_at=now(),stage_at=now() WHERE id=$4',[stage,terminated,cycle,p.id,resetFormal]);
+      const actionBase=action==='terminate'?`终止项目（${terminated}）`:action==='revive'?'复活项目：重新回到项目录入':action==='return'?'退回深入沟通':'推进到下一阶段';
       await event(c,p,u,'状态流转',reason,{from:p.stage,to:terminated?'终止':stage,action,terminate_reason:terminated,dialog:[{role:'user',text:`${actionBase}。原因：${reason}`},{role:'assistant',text:`已完成：${p.stage} → ${terminated?'终止':stage}，并写入时间线。`}]});await audit(c,u,'project.advance','project',p.id,{action,stage,reason});const updated=await project(c,u,p.id);return present(updated,u,await meetings(c,updated));
+    });res.json(result);
+  });
+  app.post('/api/projects/:id/formalize',async(req,res)=>{
+    const u=req.user,b=req.body||{},reason=opt(b.reason,200)||'初步联系完成，确认入库';
+    const result=await tx(db,async c=>{
+      const p=await project(c,u,req.params.id,true);
+      requireThat(canAdvance(u,p),denied());
+      requireThat(!p.terminate_reason,conflict('已终止项目不可确认入库'));
+      requireThat(p.stage===STAGES[2],conflict('仅「初步联系」阶段可以确认入库'));
+      requireThat(await first(c,"SELECT 1 FROM project_event WHERE project_id=$1 AND kind='对接记录' AND created_at>=$2",[p.id,p.stage_at]),conflict('至少录入一条本阶段对接记录'));
+      await c.query('UPDATE project SET stage=$1,formal_at=now(),stage_at=now(),version=version+1,updated_at=now() WHERE id=$2',[STAGES[3],p.id]);
+      await event(c,p,u,'正式入库',reason,{from:STAGES[2],to:STAGES[3],dialog:[{role:'user',text:`确认入库：${reason}`},{role:'assistant',text:'已确认入库：初步联系 → 深入沟通，项目进入正式台账。'}]});
+      await audit(c,u,'project.formalize','project',p.id,{reason});
+      const updated=await project(c,u,p.id);return present(updated,u,await meetings(c,updated));
     });res.json(result);
   });
   app.get('/api/projects/:id/timeline',async(req,res)=>{const p=await project(db,req.user,req.params.id);res.json(await all(db,'SELECT e.id,e.kind,e.reason,e.data,e.created_at,a.name AS actor FROM project_event e JOIN app_user a ON a.id=e.actor_id WHERE e.project_id=$1 ORDER BY e.created_at DESC,e.id DESC',[p.id]));});
@@ -295,7 +317,7 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
     if(!dialog){
       const fmt=v=>v===null||v===undefined||v===''?'未填写':String(v);
       switch(e.kind){
-        case '建档': dialog=[{role:'user',text:`录入项目：${p.name||'未命名项目'}`},{role:'assistant',text:'已建档并进入项目研判。'}];break;
+        case '建档': dialog=[{role:'user',text:`录入项目：${p.name||'未命名项目'}`},{role:'assistant',text:'已建档为草稿（项目录入）。'}];break;
         case '状态流转': dialog=[{role:'user',text:e.reason},{role:'assistant',text:`已按流程流转到「${data.to||'下一节点'}」并留痕。`}];break;
         case '对接记录': dialog=[{role:'user',text:e.reason},{role:'assistant',text:'已记录对接并回填项目档案。'}];break;
         case '会议结论': dialog=[{role:'user',text:`登记${data.level||''}会议结论：${data.outcome||''}。纪要：${e.reason}`},{role:'assistant',text:'已记录会议结论并写入时间线。'}];break;
@@ -335,9 +357,11 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
         if(d.current==='会议未通过')return '会议未通过，待研究';
         return `待上${MEETING_LABEL[d.current]||d.current}`;
       }
+      if(p.stage==='项目录入')return '草稿待完善';
+      if(p.stage==='项目研判')return '研判中（草稿）';
+      if(p.stage==='初步联系')return '待确认入库';
       if(p.fund_flag)return `基金 ${Number(p.fund_amount).toFixed(2)} 亿元待落实`;
       if(p.stage==='深入沟通')return '待提报上会';
-      if(p.stage==='初步联系')return '需求待确认';
       return '按计划推进';
     };
     res.json({target:dashboardTarget,signed:signed.length,signedAmount:amount(signed),total:rows.length,totalInvest:amount(rows),stageDist:group('stage'),indDist:group('industry'),overdue:stalled.length,
@@ -530,6 +554,15 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
             return out;
           });
         }catch(e){console.error('chat intake failed',e.message);}
+      }
+      // 对话录入由本地台账闭环：已成功建档的这轮不再转交外部智能体，避免出现“已写入/未接入台账”两种相互矛盾的回答。
+      if(intake?.created){
+        await tx(db,async c2=>{
+          await ownedConversation(c2,u,reserved.conv,true);
+          await setOpen(c2,reserved.message,{status:'completed',local:true});
+          await audit(c2,u,'agent.intake.local','conversation',reserved.conv,{project_id:intake.cards[0]?.project_id});
+        });
+        return res.json({conversation_id:reserved.conv,mode:'local',status:'completed',intake:{reply:intake.reply,cards:intake.cards}});
       }
       let remote;
       try{remote=await openAgent.start({userId:u.id,question:file?attachmentPrompt(input):question,session:reserved.session,requestId:reserved.requestId,...(staged?{attachment:staged.attachment}:{})});}

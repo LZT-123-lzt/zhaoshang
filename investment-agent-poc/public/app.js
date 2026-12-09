@@ -2,7 +2,7 @@
 'use strict';
 const $=(s,root=document)=>root.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const STAGES=['项目研判','初步联系','深入沟通','上会','签约投产'];
+const STAGES=['项目录入','项目研判','初步联系','深入沟通','上会','签约投产'];
 const LEVELS=['一般项目','重点项目','重大项目'];
 const INDUSTRIES=['新能源','装备制造','新材料'];
 const RECOMMEND=['领导推荐','部门推荐','企业推荐','基金推荐'];
@@ -477,7 +477,7 @@ async function projects(params,epoch){
   const rows=r.items.map(x=>`<tr data-href="#/project/${x.id}">
     <td><b>${esc(pname(x.name))}</b>${x.terminate_reason?` ${pill('已终止','p-gray')}`:''}</td>
     <td>${money(x.invest_amount)}</td><td>${esc(x.group_name)}</td>
-    <td>${esc(x.terminate_reason?'终止':(x.stage_label||x.stage))}</td><td>${x.days} 天</td>
+    <td>${esc(x.terminate_reason?'终止':(x.stage_label||x.stage))}${!x.terminate_reason&&x.draft?' <span class="pill p-amber" style="height:18px;font-size:10px">草稿</span>':''}</td><td>${x.days} 天</td>
     <td>${esc(x.owner_name)}${x.fund_flag?` <span class="pill p-blue" style="height:17px;font-size:10px">基金</span>`:''}</td>
     <td>${x.decision_ready===false?'<span class="pill p-gray">待判定</span>':`<span class="pill ${DECISION_COLORS[x.decision.type]||'p-gray'}">${esc(x.decision.type)} · ${esc(x.decision.path.join(' → '))}</span>`}</td></tr>`).join('');
   show('项目面板',`<div class="page">
@@ -499,6 +499,7 @@ async function projects(params,epoch){
         ${filter('amt',[['','全部投资额'],['s','≤5000 万'],['m','5000 万 – 2 亿'],['l','2 – 5 亿'],['x','≥5 亿']])}
         ${filter('rec',[['','全部推荐人'],...RECOMMEND])}
         ${filter('reserve',[['','在办项目'],['1','储备 / 终止'],['all','全部']])}
+      ${filter('state',[['','全部状态'],['draft','草稿'],['formal','正式入库']])}
         ${checks}
       </div>
     </form>
@@ -557,8 +558,12 @@ async function detail(pid,params,epoch){
   const actions=[];
   if(!p.terminate_reason){
     if(p.permissions.edit)actions.push(actBtn('edit-project','编辑'));
-    if(p.permissions.advance&&p.stage!==STAGES[4])actions.push(actBtn('advance','推进阶段'),actBtn('terminate','终止'));
-    if(p.permissions.meeting&&p.stage===STAGES[3])actions.push(d.current==='会议未通过'?actBtn('return','退回深入沟通'):(!d.signable?actBtn('meeting','登记会议结论'):''));
+    if(p.permissions.advance&&p.stage!==STAGES[STAGES.length-1]){
+      if(p.stage==='初步联系')actions.push(actBtn('formalize','确认入库','','dark'));
+      else actions.push(actBtn('advance','推进阶段'));
+      actions.push(actBtn('terminate','终止'));
+    }
+    if(p.permissions.meeting&&p.stage==='上会')actions.push(d.current==='会议未通过'?actBtn('return','退回深入沟通'):(!d.signable?actBtn('meeting','登记会议结论'):''));
     if(p.permissions.override&&!['上会','签约投产'].includes(p.stage))actions.push(actBtn('override','覆盖决策'));
     if(['初步联系','深入沟通'].includes(p.stage)&&(p.permissions.advance||(S.user.role==='member'&&p.permissions.edit)))actions.push(actBtn('contact','登记对接'));
     if(p.permissions.advance)actions.push(actBtn('new-task','派发待办'));
@@ -584,7 +589,7 @@ async function detail(pid,params,epoch){
   </div>`:`<div class="stagebar" style="margin:0 16px 14px">
     <div style="font-size:12.5px;color:#6B6B70">上会节点</div>
     ${requiredMeetings.map(level=>{const s=meetStatus(level);return `<span class="pill ${s.cls}">${esc(level)} · ${esc(s.text)}</span>`;}).join('')}
-    <span class="sb2">${d.type==='一般项目'?'一般项目：由招商主体内部决策后签约':`需 ${requiredMeetings.length} 个会全部通过后方可签约`}</span>
+    <span class="sb2">${p.draft?'草稿阶段：上会层级为当前信息预览，确认入库后按流程推进':d.type==='一般项目'?'一般项目：由招商主体内部决策后签约':`需 ${requiredMeetings.length} 个会全部通过后方可签约`}</span>
   </div>`;
   const stepNow=s=>s==='上会'?(!decisionReady?'待判定':d.current==='项目签约'?'会议已全部通过':d.current==='会议未通过'?'会议未通过':'当前：'+d.current):('已停留 '+p.days+' 天');
   const steps=`<div class="panel"><div class="phd"><div class="pt">项目进度</div><div class="pr">进入本进度 ${p.days} 天 · 超期阈值 18 天</div></div>
@@ -597,7 +602,7 @@ async function detail(pid,params,epoch){
     <button type="button" class="btn" style="margin-left:auto" data-action="override" disabled>覆盖</button>
   </div>`:`<div class="rule">
     <div style="font-size:12px;color:#6B6B70">决策路径</div>
-    <div class="lv"><span class="pill ${DECISION_COLORS[d.type]}">${esc(d.type)}</span> · ${esc(d.path.join(' → '))}${d.overridden?'（人工覆盖）':''}</div>
+    <div class="lv"><span class="pill ${DECISION_COLORS[d.type]}">${esc(d.type)}</span> · ${esc(d.path.join(' → '))}${d.overridden?'（人工覆盖）':''}${p.draft?' <span class="pill p-amber" style="height:18px;font-size:10px">草稿预览</span>':''}</div>
     <div class="why">依据：${esc(d.basis||'不触发联席会条件')} · 当前环节：${esc(d.current)}</div>
     <button type="button" class="btn" style="margin-left:auto" data-action="override" ${p.permissions.override&&!['上会','签约投产'].includes(p.stage)?'':'disabled'}>覆盖</button>
   </div>`;
@@ -608,7 +613,7 @@ async function detail(pid,params,epoch){
       <div style="display:flex;flex-direction:column;gap:12px">
         <div class="side-note"><b style="color:#1A1A1A">权限范围</b><br>${S.user.role==='member'||S.user.role==='lead'?'本组（'+esc(p.group_name)+'）可见；部长、综合组、委领导可见全量。':'全域可见；操作留痕可审计。'}</div>
         <div class="side-note"><b style="color:#1A1A1A">待补 ${missing.length} 项</b><br>${missing.length?missing.join('、')+'<br><span style="color:#2450E6;cursor:pointer" data-action="edit-project">现在补 →</span>':'无，字段已齐'}</div>
-        <div class="side-note"><b style="color:#1A1A1A">下一步</b><br>${p.terminate_reason?'项目已终止：'+esc(p.terminate_reason):si<1?'补齐需求信息，准备首次对接':si===1?'带对接包走访，形成问题清单':si===2?'补齐上会材料缺项，提报排期':si===3?'会后落实待办，推进签约':'归档并跟踪投产'}</div>
+        <div class="side-note"><b style="color:#1A1A1A">下一步</b><br>${p.terminate_reason?'项目已终止：'+esc(p.terminate_reason):p.stage==='项目录入'?'补全项目名称、投资额等基础信息，推进到项目研判':p.stage==='项目研判'?'生成并确认研判报告，转入初步联系':p.stage==='初步联系'?'完成对接后点「确认入库」，进入正式台账':p.stage==='深入沟通'?'补齐上会材料缺项，提报排期':p.stage==='上会'?'会后落实待办，推进签约':'归档并跟踪投产'}</div>
       </div>
     </div>`;
   const record=`<div class="panel"><div class="phd"><div class="pt">全流程记录</div><div class="pr">共 ${events.length} 个节点 · 点击查看记录详情</div></div>
@@ -627,7 +632,7 @@ async function detail(pid,params,epoch){
       <div class="ptitle">${esc(pname(p.name))}</div>
       <div class="pmeta"><span>投资额 ${p.invest_amount===null||p.invest_amount===undefined?'未填写':money(p.invest_amount)}</span><span>投资主体 ${p.company_name?esc(p.company_name):'未填写'}</span><span>${esc(p.group_name)} · ${esc(p.owner_name)}</span><span>项目分类：${p.category?esc(p.category):'未填写'}</span><span>来源地：${p.origin_city?esc(p.origin_city):'未填写'}</span></div>
       ${missing.length?`<div style="margin-top:8px;display:flex;gap:8px;align-items:center"><span class="pill p-amber">待补 ${missing.length} 项</span><span style="font-size:12px;color:#8A8A8E">${missing.join('、')} · 点「编辑」补齐并留痕</span></div>`:''}
-    </div><span class="pill ${p.terminate_reason?'p-gray':'p-blue'}" style="margin-left:auto;height:24px;font-size:11.5px">${p.terminate_reason?'已终止 · '+esc(p.terminate_reason):'在谈 · '+esc(p.stage_label||p.stage)}</span></div>
+    </div><span class="pill ${p.terminate_reason?'p-gray':p.draft?'p-amber':'p-blue'}" style="margin-left:auto;height:24px;font-size:11.5px">${p.terminate_reason?'已终止 · '+esc(p.terminate_reason):p.draft?'草稿':'在谈 · '+esc(p.stage_label||p.stage)}</span></div>
     ${rule}
     <div class="tabs">
       <a class="tab ${tab==='overview'?'on':''}" href="#/project/${p.id}">概况</a>
@@ -799,6 +804,7 @@ async function handle(el){
     case 'advance':case 'return':case 'revive':case 'terminate':
       form('变更项目状态',`${action==='terminate'?select('terminate_reason','终止原因',['企业放弃','条件不符','不可抗力','其他']):''}${textarea('reason','操作原因','required maxlength="200"')}`,f=>post(base+'/advance',{...Object.fromEntries(f),action:action==='advance'?'next':action}));
       break;
+    case 'formalize':form('确认入库（初步联系 → 深入沟通）',textarea('reason','确认说明','required maxlength="200" placeholder="例如：已完成首次对接，企业诉求与落地方案确认，同意转入正式台账"'),f=>post(base+'/formalize',Object.fromEntries(f)));break;
     case 'override':form('覆盖决策（不得降低必经层级）',select('type','目标类型',LEVELS,p.decision.type)+select('three_major','是否三重一大 / 主任会议提请',[['false','否'],['true','是']],String(p.three_major))+textarea('reason','覆盖原因','required maxlength="200"'),f=>post(base+'/decision/override',{...Object.fromEntries(f),three_major:f.get('three_major')==='true'}));break;
     case 'meeting':form('登记 · '+p.decision.current,select('outcome','会议结论',['通过','不通过'])+textarea('minutes','会议纪要','required maxlength="10000"'),f=>post(base+'/meetings',{...Object.fromEntries(f),level:p.decision.current}));break;
     case 'contact':form('登记对接',textarea('note','对接记录','required maxlength="200"'),f=>post(base+'/contact',Object.fromEntries(f)));break;

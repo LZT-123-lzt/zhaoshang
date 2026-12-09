@@ -87,16 +87,22 @@ test('建档、查重、组间隔离、字段审计与并发版本',async()=>{
 });
 test('报告审核、材料配置拦截、逐会审批、待办及终止复活',async()=>{
   const p=await write('/projects','lead',{...sample('主流程项目'),invest_amount:5},201);const b='/projects/'+p.id;
+  assert.equal(p.stage,'项目录入');assert.equal(p.draft,true);
   const adv=(who,extra={},status=200)=>write(b+'/advance',who,{reason:'验收阶段',...extra},status);
-  await adv('lead',{},409);await adv('ops',{},403);
+  assert.equal((await adv('lead')).stage,'项目研判');
+  assert.equal((await adv('lead',{},409)).code,40901);
   const j=await write('/reports','lead',{project_id:p.id},202);
   assert.equal(await processReport(db),true);const job=await read('/jobs/'+j.job_id,'lead');assert.equal(job.status,'done');
   const report='/reports/'+job.report_id;const snapshot=await read(report,'lead');assert.equal(snapshot.content.sections.length,10);assert.ok(snapshot.content.sections.some(s=>s.body==='不适用'));
   await read(report,'outsider',403);await read(report+'/download','lead',409);
   await write(report+'/review','lead',{action:'submit'});await write(report+'/review','ops',{action:'confirm'},403);await write(report+'/review','minister',{action:'confirm'});
   const doc=await request(report+'/download',{who:'lead',binary:true});assert.equal(doc.subarray(0,2).toString(),'PK');await read(report+'/download','viewer',403);
-  assert.equal((await adv('lead')).stage,'初步联系');await adv('lead',{},409);
-  await write(b+'/contact','lead',{note:'完成首次联系'});assert.equal((await adv('lead')).stage,'深入沟通');
+  assert.equal((await adv('lead')).stage,'初步联系');
+  const blocked=await adv('lead',{},409);assert.match(blocked.message,/确认入库/);
+  await write(b+'/contact','lead',{note:'完成首次联系'});
+  await write(b+'/formalize','ops',{},403);
+  const formal=await write(b+'/formalize','lead',{reason:'初步联系完成，确认入库'});
+  assert.equal(formal.stage,'深入沟通');assert.equal(formal.draft,false);
   const tl=await read(b+'/timeline','lead');
   const nodeDetail=await read(b+'/timeline/'+tl[0].id,'lead');
   assert.ok(Array.isArray(nodeDetail.dialog)&&nodeDetail.dialog.length>=2);
@@ -117,10 +123,13 @@ test('报告审核、材料配置拦截、逐会审批、待办及终止复活',
   const task=await write(b+'/todos','lead',{title:'测试待办',due_at:'2030-01-01'},201);assert.ok((await read('/todos','lead')).some(t=>t.id===task.id));
   await write('/todos/'+task.id,'minister',{status:'已完成'},403,'PATCH');await write('/todos/'+task.id,'lead',{status:'已完成'},200,'PATCH');
   const p2=await write('/projects','lead',sample('储备项目'),201);const base='/projects/'+p2.id;
+  assert.ok((await read('/projects?state=draft&size=100','lead')).items.some(x=>x.id===p2.id));
+  assert.ok(!(await read('/projects?state=formal&size=100','lead')).items.some(x=>x.id===p2.id));
+  assert.ok((await read('/projects?state=formal&size=100','lead')).items.some(x=>x.id===p.id));
   await write(base+'/advance','lead',{action:'terminate',terminate_reason:'企业放弃',reason:'申请人撤回'});
   assert.ok((await read('/projects?reserve=1','lead')).items.some(p=>p.id===p2.id));
   await write(base+'/advance','lead',{action:'revive',reason:'重新评估'},403);
-  assert.equal((await write(base+'/advance','minister',{action:'revive',reason:'重新评估'})).stage,'项目研判');
+  assert.equal((await write(base+'/advance','minister',{action:'revive',reason:'重新评估'})).stage,'项目录入');
 });
 test('知识文件与规则问答真实持久化',async()=>{
   const data=file('产业说明.txt','政策验收数据');data.set('lib','policy');data.set('type','示例政策');
@@ -166,6 +175,27 @@ test('空白建档不推测项目信息',async()=>{
   const mAnswer=await write('/agent/chat','minister',{text:template});
   assert.match(mAnswer.reply,/系统默认/);assert.match(mAnswer.reply,/默认承接/);
   assert.equal((await read('/projects?size=100','minister')).total,mBefore.total+1);
+});
+test('对话录入识别合同投资额、指定分类与场地诉求',async()=>{
+  const text=['帮我录入一个项目：项目名称、投资方、投资额、用地需求、核心诉求，并自动分类',
+    '项目分类：二类',
+    '项目名称：精准医疗体外诊断试剂研发生产基地项目',
+    '合同投资额（亿元）：2.8',
+    '投资方名称：广州瑞康生物技术有限公司',
+    '投资方简介：成立于2015年8月，注册资本8000万元。',
+    '基本情况：企业拟在麓谷租赁约3000平方米标准厂房，建设GMP洁净车间。诉求：希望园区协助对接本地三甲医院开展临床合作，并提供高层次人才落户补贴。'].join('\n');
+  const answer=await write('/agent/chat','lead',{text});
+  assert.match(answer.reply,/已按对话创建项目/);
+  const list=await read('/projects?size=100','lead');
+  const p=list.items.find(x=>x.id===answer.cards[0].project_id);
+  assert.equal(p.invest_amount,2.8);
+  assert.equal(p.category,'二类');
+  assert.equal(p.land_area,0);
+  assert.match(p.site_need||'',/3000/);
+  assert.match(p.policy_need||'',/人才|补贴/);
+  assert.match(p.scene_need||'',/医院|临床/);
+  assert.equal(p.stage,'项目录入');assert.equal(p.draft,true);
+  assert.match(answer.reply,/草稿（项目录入）/);
 });
 test('组长组员可看全局态势与知识库但不可越权',async()=>{
   users.outsider=(await request('/login',{method:'POST',body:{login:'outsider',password},status:200})).token;
@@ -250,8 +280,9 @@ test('智能体模式对话也写入项目面板并留本地回执',async()=>{
     const before=await (await fetch(base2+'/api/projects?size=100',{headers:{authorization:'Bearer '+token}})).json();
     const text='录入项目：项目名称：智能体模式建档测试项目。企业简介：智能体模式建档测试有限公司。投资额：2.5亿元，用地：30亩。';
     const res=await fetch(base2+'/api/agent/chat',{method:'POST',headers,body:JSON.stringify({text})});
-    assert.equal(res.status,202);
+    assert.equal(res.status,200);
     const body=await res.json();
+    assert.equal(body.mode,'local');assert.equal(body.status,'completed');
     assert.ok(body.intake,'智能体模式应返回本地建档回执');
     assert.match(body.intake.reply,/已按对话创建项目/);
     const after=await (await fetch(base2+'/api/projects?size=100',{headers:{authorization:'Bearer '+token}})).json();

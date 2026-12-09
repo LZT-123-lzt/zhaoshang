@@ -77,11 +77,23 @@ export function extractProject(text){
   const company=companyMatch?companyMatch[1]:null;
   const applier=/(?:实施主体|项目公司)\s*[:：]\s*([^\n，,。；;]{2,60})/.exec(source);
 
-  const invest=firstAmount(source,/投资(?:额|总额)\s*[:：]?\s*(\d+(?:\.\d{1,2})?)\s*(亿|万)?元?/)
-    ??firstAmount(source,/(?:总投资|拟投资|计划投资|投资规模)[^\d\n]{0,8}(\d+(?:\.\d{1,2})?)\s*(亿|万)?元?/);
+  const invest=firstAmount(source,/(?:合同)?投资(?:额|总额)[^0-9\n]{0,14}?(\d+(?:\.\d{1,2})?)\s*(亿|万)?元?/)
+    ??firstAmount(source,/(?:总投资|拟投资|计划投资|投资规模)[^\d\n]{0,14}?(\d+(?:\.\d{1,2})?)\s*(亿|万)?元?/);
 
   const landMatch=/(\d+(?:\.\d{1,2})?)\s*亩/.exec(source);
   const landArea=landMatch?Math.round(Number(landMatch[1])*100)/100:0;
+
+  const areaMatch=/(\d+(?:\.\d{1,2})?)\s*(?:平方米|㎡|平米)/.exec(source);
+  let siteNeed=null;
+  if(landArea>0)siteNeed=`购置约 ${landArea} 亩工业用地`;
+  else if(areaMatch)siteNeed=`${/租赁|租用|租/.test(source)?'租赁':'使用'}约 ${areaMatch[1]} 平方米场地`;
+
+  const needsText=/(?:核心诉求|诉求)[^\n:：]{0,12}[:：]\s*([^\n]{0,400})/.exec(source)?.[1]||'';
+  const clauses=needsText.split(/[；;。]|，(?=并|同时|以及|还)/).map(s=>s.replace(/^(?:并|同时|以及|还)/,'').trim()).filter(Boolean);
+  const policyNeed=clauses.find(c=>/(补贴|政策|奖励|人才|落户|税收|租金|扶持)/.test(c))||null;
+  const sceneNeed=clauses.find(c=>/(场景|医院|临床|对接|示范|试点)/.test(c))||null;
+
+  const explicitCategory=/(?:项目分类|分类)\s*[:：]\s*(一类|二类|三类)/.exec(source)?.[1]||null;
 
   const fundA=/(?:股权|基金|融资|跟投|增资)[^\d\n]{0,10}(\d+(?:\.\d{1,2})?)\s*(亿|万)?元?/.exec(source);
   const fundB=/(\d+(?:\.\d{1,2})?)\s*(亿|万)?元?的?(?:股权|基金|融资|跟投)/.exec(source);
@@ -100,8 +112,10 @@ export function extractProject(text){
     land_area:landArea,
     fund_flag:fundAmount!==null&&fundAmount>0,
     fund_amount:fundAmount!==null&&fundAmount>0?fundAmount:null,
-    category:invest===null?null:category(invest),
-    site_need:landArea>0?`购置约 ${landArea} 亩工业用地`:null,
+    category:explicitCategory??(invest===null?null:category(invest)),
+    policy_need:policyNeed,
+    site_need:siteNeed,
+    scene_need:sceneNeed,
     ownerName
   };
 }

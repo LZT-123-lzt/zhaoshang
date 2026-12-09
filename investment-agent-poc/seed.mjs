@@ -104,24 +104,26 @@ async function seed(c,{password,ministerLogin='demo'}={}){
     const owner=users[p.owner];
     const createdAt=new Date(now-(p.days+40)*DAY);
     const stageAt=new Date(now-p.days*DAY);
+    const formalAt=['深入沟通','上会','签约投产'].includes(p.stage)?stageAt:null;
     const sourceType=p.recommend==='领导推荐'?'领导交办':'主动挖掘';
     const fundAmount=p.fund?p.fundAmount:null;
     const {rows:[company]}=await c.query('INSERT INTO company(name) VALUES($1) RETURNING id',[p.company]);
-    const {rows:[project]}=await c.query(`INSERT INTO project(name,company_id,industry,group_id,owner_id,created_by,source_type,recommend_by,origin_city,invest_amount,land_area,fund_flag,fund_amount,apply_entity,policy_need,site_need,scene_need,category,stage,created_at,updated_at,stage_at)
-      VALUES($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19,$20) RETURNING id`,
-      [p.name,company.id,p.industry,owner.groupId,owner.id,sourceType,p.recommend,p.origin,p.invest,p.land,p.fund,fundAmount,p.applyEntity,p.policy,p.site,p.scene,category(p.invest),p.stage,createdAt,stageAt]);
+    const {rows:[project]}=await c.query(`INSERT INTO project(name,company_id,industry,group_id,owner_id,created_by,source_type,recommend_by,origin_city,invest_amount,land_area,fund_flag,fund_amount,apply_entity,policy_need,site_need,scene_need,category,stage,created_at,updated_at,stage_at,formal_at)
+      VALUES($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19,$20,$21) RETURNING id`,
+      [p.name,company.id,p.industry,owner.groupId,owner.id,sourceType,p.recommend,p.origin,p.invest,p.land,p.fund,fundAmount,p.applyEntity,p.policy,p.site,p.scene,category(p.invest),p.stage,createdAt,stageAt,formalAt]);
     const pid=project.id;
     const at=days=>new Date(createdAt.getTime()+days*DAY);
     const event=(kind,reason,data,days,actor=owner.id)=>c.query('INSERT INTO project_event(project_id,kind,actor_id,reason,data,created_at) VALUES($1,$2,$3,$4,$5,$6)',[pid,kind,actor,reason,data,at(days)]);
-    const stageIndex=['项目研判','初步联系','深入沟通','上会','签约投产'].indexOf(p.stage);
+    const stageIndex=['项目录入','项目研判','初步联系','深入沟通','上会','签约投产'].indexOf(p.stage);
 
-    await event('建档','首次录入（演示种子）',{to:'项目研判'},0);
-    if(stageIndex>=1)await event('状态流转','研判报告确认，转入初步联系',{from:'项目研判',to:'初步联系'},6);
+    await event('建档','首次录入（演示种子）',{to:'项目录入'},0);
+    if(stageIndex>=1)await event('状态流转','录入完成，进入项目研判',{from:'项目录入',to:'项目研判'},3);
+    if(stageIndex>=2)await event('状态流转','研判报告确认，转入初步联系',{from:'项目研判',to:'初步联系'},6);
     if(p.contacts[0])await event('对接记录',p.contacts[0],{},12);
     if(p.contacts[1])await event('对接记录',p.contacts[1],{},18);
-    if(stageIndex>=2)await event('状态流转','需求明确，转入深入沟通',{from:'初步联系',to:'深入沟通'},20);
-    if(stageIndex>=3)await event('状态流转','上会材料齐备，提报上会',{from:'深入沟通',to:'上会'},26);
-    if(stageIndex>=4)await event('状态流转','签约完成，转入投产跟踪',{from:'上会',to:'签约投产'},32);
+    if(stageIndex>=3)await event('状态流转','初步联系完成，确认入库',{from:'初步联系',to:'深入沟通'},20);
+    if(stageIndex>=4)await event('状态流转','上会材料齐备，提报上会',{from:'深入沟通',to:'上会'},26);
+    if(stageIndex>=5)await event('状态流转','签约完成，转入投产跟踪',{from:'上会',to:'签约投产'},32);
 
     for(const code of p.materials||[]){
       const label=(MATERIALS.find(([value])=>value===code)||[])[1]||code;
