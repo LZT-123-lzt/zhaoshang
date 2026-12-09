@@ -213,6 +213,19 @@ test('组长组员可看全局态势与知识库但不可越权',async()=>{
   const raw=await request('/kb/files/'+up.id+'/download',{who:'member',binary:true});assert.equal(raw.toString(),'组员上传内容');
   await request('/kb/files/'+up.id,{who:'member',method:'DELETE',status:404});
 });
+test('全局态势按年份统计项目进度与产业分布',async()=>{
+  const year=new Date().getFullYear();
+  const chart=await read('/dashboard/distribution?year='+year,'lead');
+  assert.equal(chart.year,year);assert.ok(chart.years.includes(year));
+  assert.ok(chart.total>0);
+  assert.equal(Object.values(chart.stages).reduce((a,b)=>a+b,0),chart.total);
+  assert.equal(Object.values(chart.industries).reduce((a,b)=>a+b,0),chart.industryTotal);
+  assert.ok(chart.industryTotal>0);
+  assert.ok(chart.industries['装备制造']>=1);
+  const empty=await read('/dashboard/distribution?year=2001','lead');
+  assert.equal(empty.total,0);
+  await read('/dashboard/distribution?year='+year,'admin',403);
+});
 test('历史对话置顶排序与归属校验',async()=>{
   const a=await write('/agent/chat','lead',{text:'哪些项目卡在上会？'});
   const cid=a.conversation_id;

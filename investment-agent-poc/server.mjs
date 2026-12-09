@@ -373,6 +373,23 @@ export function createApp(db,{dashboardTarget=null,openAgent=null,demoUser=null,
       stalled:stalled.slice(0,3).map(p=>({...brief(p),clickable:clickable(p)}))});
   });
   app.get('/api/dashboard/origins',async(req,res)=>{roles(req.user,'member','lead','ops','minister','executive');res.json(await all(db,'SELECT origin_city AS city,count(*)::int AS count FROM project WHERE terminate_reason IS NULL AND origin_city IS NOT NULL GROUP BY origin_city ORDER BY count DESC,city'));});
+  app.get('/api/dashboard/distribution',async(req,res)=>{
+    roles(req.user,'member','lead','ops','minister','executive');
+    const nowYear=new Date().getFullYear();
+    const requested=Number(req.query.year);
+    const year=Number.isInteger(requested)&&requested>=2000&&requested<=2100?requested:nowYear;
+    const yearRows=await all(db,'SELECT DISTINCT extract(year FROM created_at)::int AS y FROM project ORDER BY y DESC');
+    const years=[...new Set([nowYear,nowYear-1,nowYear-2,...yearRows.map(r=>r.y)])].sort((a,b)=>b-a);
+    const rows=await all(db,`SELECT stage,industry,count(*)::int AS count FROM project
+      WHERE terminate_reason IS NULL AND extract(year FROM created_at)=$1
+      GROUP BY stage,industry`,[year]);
+    const stages=Object.fromEntries(['项目录入','项目研判','初步联系','深入沟通','上会','签约投产'].map(s=>[s,0]));
+    const industries=Object.fromEntries(['新能源','装备制造','新材料'].map(s=>[s,0]));
+    for(const r of rows){if(Object.hasOwn(stages,r.stage))stages[r.stage]+=r.count;if(Object.hasOwn(industries,r.industry))industries[r.industry]+=r.count;}
+    const total=Object.values(stages).reduce((a,b)=>a+b,0);
+    const industryTotal=Object.values(industries).reduce((a,b)=>a+b,0);
+    res.json({year,years,total,industryTotal,stages,industries});
+  });
   app.post('/api/reports',async(req,res)=>{const u=req.user,b=req.body||{};const j=await tx(db,async c=>{const p=await project(c,u,b.project_id,true);requireThat(canEdit(u,p),denied());requireThat(!p.terminate_reason,conflict('终止项目不可生成报告'));const existing=await first(c,"SELECT id FROM job WHERE project_id=$1 AND status IN ('pending','running')",[p.id]);if(existing)return existing;const j=await first(c,'INSERT INTO job(project_id,requester,snapshot) VALUES($1,$2,$3) RETURNING id',[p.id,u.id,present(p,u,await meetings(c,p))]);await audit(c,u,'report.generate','project',p.id);return j;});res.status(202).json({job_id:j.id});});
   app.get('/api/jobs/:id',async(req,res)=>{const j=await first(db,'SELECT id,status,project_id,report_id FROM job WHERE id=$1',[id(req.params.id)]);requireThat(j,missing());await project(db,req.user,j.project_id);res.json(j);});
   async function readReport(req){const r=await first(db,'SELECT id,project_id,version,status,content,created_at FROM report WHERE id=$1',[id(req.params.id)]);requireThat(r,missing());await project(db,req.user,r.project_id);return r;}

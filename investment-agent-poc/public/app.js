@@ -8,7 +8,8 @@ const INDUSTRIES=['新能源','装备制造','新材料'];
 const RECOMMEND=['领导推荐','部门推荐','企业推荐','基金推荐'];
 const ROLE_NAMES={member:'组员',lead:'组长',ops:'综合组',minister:'部长',executive:'委领导',admin:'系统管理员'};
 const DECISION_COLORS={'一般项目':'p-gray','重点项目':'p-blue','重大项目':'p-red'};
-const PIE=['#2B4BE0','#4F6DE8','#8FA6F2'];
+const STAGE_COLORS=['#54D9D0','#2D8CEB','#97BDEE','#C6D8F3','#1F79D6','#0F1422'];
+const PIE=['#2D8CEB','#54D9D0','#97BDEE'];
 const CITY_COORDS={长沙:[695,481],株洲:[748,573],湘潭:[715,573],衡阳:[645,765],邵阳:[437,700],岳阳:[755,232],常德:[478,300],张家界:[237,293],益阳:[600,413],郴州:[755,1010],永州:[470,878],怀化:[148,625],娄底:[548,597],湘西:[95,467]};
 const S={token:sessionStorage.getItem('investment_session'),user:null,groups:[],conv:null,project:null,detail:null,epoch:0,chatMode:'rules',agentAttachments:false,kbArchive:false,pendingFile:null,histExpanded:false,badges:{},convs:[]};
 const readRoles=()=>['member','lead','ops','minister','executive'].includes(S.user?.role);
@@ -159,10 +160,10 @@ function showLogin(){
 
 /* ---------- 首页 ---------- */
 const prompts=[
-  ['录入项目','说一句、传个 BP，自动抽字段入库','帮我录入一个项目：项目名称、投资方、投资额、用地需求、核心诉求，并自动分类','#2B4BE0',I.doc],
-  ['研判报告','十维结论，每条结论带来源','帮我出一份研判报告，重点看产业契合度、股权结构和法律风险','#4F6DE8',I.chart],
-  ['政策匹配','按企业条件匹配可申报政策','帮我匹配这个项目可申报的政策，列出条款依据与申报要件','#12A150',I.book],
-  ['上会材料','按投资额自动判层级并装配','这个项目要上哪个会？帮我按对应层级装配上会材料','#B26B00',I.check]
+  ['录入项目','说一句、传个 BP，自动抽字段入库','帮我录入一个项目：项目名称、投资方、投资额、用地需求、核心诉求，并自动分类','#2D8CEB',I.doc],
+  ['研判报告','十维结论，每条结论带来源','帮我出一份研判报告，重点看产业契合度、股权结构和法律风险','#54D9D0',I.chart],
+  ['政策匹配','按企业条件匹配可申报政策','帮我匹配这个项目可申报的政策，列出条款依据与申报要件','#97BDEE',I.book],
+  ['上会材料','按投资额自动判层级并装配','这个项目要上哪个会？帮我按对应层级装配上会材料','#0F1422',I.check]
 ];
 const modeNote=()=>S.chatMode==='open'?'智能体问答 · 输入将发送至智能体服务，请勿输入敏感信息':'本地规则问答 · Enter 发送 / Shift+Enter 换行';
 const archiveEnabled=()=>Boolean(S.kbArchive)&&['member','lead','ops','minister'].includes(S.user?.role);
@@ -171,7 +172,7 @@ const canSendFile=()=>Boolean(S.agentAttachments&&!S.project);
 const archiveTools=()=>((canSendFile()||archiveEnabled())?`<button type="button" class="chat-tool" data-action="archive-file" aria-label="选择附件" title="选择附件">${I.clip}</button>`:'')+(archiveEnabled()?`<button type="button" class="chat-tool" data-action="archive-text" title="录入资料并存入知识库">${I.doc}</button>`:'');
 const pendingFileCard=()=>{
   const f=S.pendingFile;if(!f)return '';
-  return `<div class="archive-card"><div class="ac-main"><b>${esc(f.name)}</b><span>${fileSize(f.size)} · ${canSendFile()?'点击发送会交给智能体解析并尝试归档，可同时输入问题':'待存入知识库'}</span></div><div class="ac-actions">${archiveEnabled()?'<button type="button" class="btn dark" data-action="archive-submit-file">仅存入知识库</button>':''}<button type="button" class="btn" data-action="archive-clear">移除</button></div></div>`;
+  return `<div class="archive-card"><div class="ac-main"><b>${esc(f.name)}</b><span>${fileSize(f.size)} · ${canSendFile()?'点击发送会交给智能体解析并尝试归档，可同时输入问题':'附件直传未启用：点发送会先存入知识库，再请助手读取分析'}</span></div><div class="ac-actions">${archiveEnabled()?'<button type="button" class="btn dark" data-action="archive-submit-file">仅存入知识库</button>':''}<button type="button" class="btn" data-action="archive-clear">移除</button></div></div>`;
 };
 function refreshArchiveSlot(){const slot=$('#archive-slot');if(slot)slot.innerHTML=pendingFileCard();const box=$('#ask');if(box)box.required=!(canSendFile()&&S.pendingFile);}
 function composer({home=false}={}){
@@ -345,8 +346,51 @@ function appendBubble(name,text,{user=false,cards=[]}={}){
   log.append(b);log.scrollTop=log.scrollHeight;
 }
 const chatShell=()=>`<div class="chatview"><div class="chatwrap" id="chat-log"></div><div class="chatbar"><div class="archive-slot" id="archive-slot">${pendingFileCard()}</div>${composer()}</div></div>`;
+async function waitArchiveJob(conv,jobRef,{timeout=90000}={}){
+  const started=Date.now();
+  while(Date.now()-started<timeout){
+    await new Promise(r=>setTimeout(r,2000));
+    if(String(S.conv)!==String(conv))throw Error('会话已切换，归档仍在后台继续');
+    const job=await api('/conversations/'+conv+'/archive-jobs/'+jobRef);
+    appendArchiveCard(jobRef,job.fileName,job.status);
+    if(['stored','duplicate','failed'].includes(job.status))return job;
+  }
+  throw Error('归档超时，可稍后在该会话查看归档结果');
+}
+// 附件直传未启用时的一轮闭环：先存入平台知识库，再请助手从知识库检索并分析。
+async function sendWithKbFile(f,q,file){
+  const btn=$('.send2',f);if(btn?.disabled)return;if(btn)btn.disabled=true;
+  const input=$('#ask',f);if(input)input.value='';
+  try{
+    if(S.project){S.conv=null;S.project=null;}
+    const conv=await ensureConversation();
+    if(!$('#chat-log')){location.hash='#/chat/'+conv;await render();}
+    appendBubble('我',[q,'附件：'+file.name].filter(Boolean).join('\n'),{user:true});
+    S.pendingFile=null;refreshArchiveSlot();
+    toast('正在存入知识库…');
+    const fd=new FormData();fd.append('requestKey',crypto.randomUUID());fd.append('file',file);
+    const out=await post('/conversations/'+conv+'/archive-jobs',fd);
+    appendArchiveCard(out.jobRef,out.fileName,'queued');
+    const job=await waitArchiveJob(conv,out.jobRef);
+    if(job.status==='failed')throw Error('知识库归档失败，请检查文件格式或稍后重试');
+    toast(job.status==='duplicate'?'知识库已有同名文件，正在请助手读取':'已存入知识库，正在请助手读取分析…');
+    await new Promise(r=>setTimeout(r,3000));
+    const ask=[`附件《${job.fileName}》已存入知识库，请从知识库检索该文档并据此回答。`,q?`问题：${q}`:'请总结文档要点、关键结论与需要补充的信息。'].join('\n');
+    const r=await api('/agent/chat',{method:'POST',body:{text:ask,conversation_id:conv}});
+    if(r.intake)appendBubble('招商助手',r.intake.reply,{cards:r.intake.cards||[]});
+    if(r.status==='running')await pollChat(conv,S.epoch,true);
+    else if(r.reply)appendBubble('招商助手',r.reply,{cards:r.cards||[]});
+  }catch(e){appendBubble('提示',e.message);}
+  finally{if(btn)btn.disabled=false;}
+}
 async function sendChat(f){
-  const box=$('#ask',f),q=box.value.trim(),file=canSendFile()?S.pendingFile:null;if(!q&&!file)return;
+  const box=$('#ask',f),q=box.value.trim(),pending=S.pendingFile,direct=canSendFile()?pending:null;
+  if(!q&&!pending)return;
+  if(pending&&!direct){
+    if(archiveEnabled()){await sendWithKbFile(f,q,pending);return;}
+    toast('附件直传未启用，且知识库归档未配置，请移除附件后再发送');return;
+  }
+  const file=direct;
   if(!$('#chat-log')){S.conv=null;S.project=null;show('对话',chatShell(),'',{chat:true});f=$('#chat-form');$('#ask',f).value=q;}
   const btn=$('.send2',f);if(btn?.disabled)return;
   const input=$('#ask',f);if(btn)btn.disabled=true;if(input)input.value='';
@@ -362,27 +406,32 @@ async function sendChat(f){
     void history().catch(()=>{});
     if(r.intake)appendBubble('招商助手',r.intake.reply,{cards:r.intake.cards||[]});
     if(r.status==='running')await pollChat(S.conv,epoch,true);
-    else appendBubble('招商助手',r.reply,{cards:r.cards||[]});
+    else if(r.reply)appendBubble('招商助手',r.reply,{cards:r.cards||[]});
   }catch(e){if(epoch===S.epoch){if(input&&!input.value)input.value=q;appendBubble('提示',e.message);}}
   finally{if(btn)btn.disabled=false;}
 }
 
 /* ---------- 图表 ---------- */
-function bars(items,w,h){
-  const max=Math.max(...items.map(i=>i.v))||1,gap=w/items.length,bw=Math.min(46,gap*0.52),base=h-26;
+const yearSelect=(years,year,chart)=>{
+  const list=[...new Set((years||[]).map(Number).filter(Number.isInteger).concat(Number(year)))].sort((a,b)=>b-a);
+  return `<label class="yearpick"><select data-year="${chart}" aria-label="${chart==='stage'?'按项目进度分布年份':'按产业分布年份'}">${list.map(y=>`<option value="${y}" ${y===Number(year)?'selected':''}>${y}</option>`).join('')}</select></label>`;
+};
+function capsuleBars(items,w=470,h=186){
+  const max=Math.max(...items.map(i=>i.v),1);
+  const base=h-28,top=20,gap=w/items.length,bw=32;
   const body=items.map((it,i)=>{
-    const bh=Math.max(6,(it.v/max)*(base-30)),x=gap*i+(gap-bw)/2,y=base-bh;
-    return `<g class="barg" data-href="${esc(it.go||'')}"><title>${esc(it.k)}：${it.v} 个</title>
-      <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="5" fill="url(#barg)"></rect>
-      <text x="${(x+bw/2).toFixed(1)}" y="${(y-7).toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1A1A1A">${it.v}</text>
-      <text x="${(x+bw/2).toFixed(1)}" y="${base+16}" text-anchor="middle" font-size="10" fill="#8A8A8E">${esc(it.k)}</text></g>`;
+    const bh=Math.max(7,(it.v/max)*(base-top));
+    const x=gap*i+(gap-bw)/2,y=base-bh;
+    return `<g class="capsule" data-href="${esc(it.go||'')}">
+      <title>${esc(it.k)}：${it.v} 个</title>
+      <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw}" height="${bh.toFixed(1)}" rx="${bw/2}" fill="${it.c}"></rect>
+      <text x="${(x+bw/2).toFixed(1)}" y="${(y-8).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#0F1422">${it.v}</text>
+      <text x="${(x+bw/2).toFixed(1)}" y="${base+17}" text-anchor="middle" font-size="11" fill="#6B7488">${esc(it.k)}</text></g>`;
   }).join('');
-  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:${h}px">
-    <defs><linearGradient id="barg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#4F6DE8"></stop><stop offset="100%" stop-color="#2B4BE0"></stop></linearGradient></defs>
-    ${[0,0.25,0.5,0.75,1].map(t=>`<line x1="0" y1="${(base-t*(base-30)).toFixed(1)}" x2="${w}" y2="${(base-t*(base-30)).toFixed(1)}" stroke="#F2F2F4"></line>`).join('')}
-    ${body}</svg>`;
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:${h}px" role="img" aria-label="按项目进度分布">
+    <line x1="0" y1="${base}" x2="${w}" y2="${base}" stroke="#EDF0F6"></line>${body}</svg>`;
 }
-function pie(items,size=132){
+function pie(items,size=128){
   const total=items.reduce((a,b)=>a+b.v,0)||1;let ang=-Math.PI/2;const R=size/2-2;
   const segs=items.map((it,i)=>{
     const a2=ang+2*Math.PI*it.v/total;
@@ -392,23 +441,23 @@ function pie(items,size=132){
     const mid=(ang+a2)/2,tx=(Math.cos(mid)*7).toFixed(1),ty=(Math.sin(mid)*7).toFixed(1);ang=a2;
     return `<path class="slice" d="${d}" fill="${it.c||PIE[i%PIE.length]}" style="--tx:${tx}px;--ty:${ty}px"><title>${esc(it.k)}：${it.v} 个（${pct(it.v,total)}%）</title></path>`;
   }).join('');
-  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${segs}<circle cx="${size/2}" cy="${size/2}" r="${R}" fill="none" stroke="#fff" stroke-width="2"></circle>
-    <text x="${size/2}" y="${size/2+4}" text-anchor="middle" font-size="18" font-weight="700" fill="#1A1A1A">${total}</text></svg>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img" aria-label="按产业分布">${segs}<circle cx="${size/2}" cy="${size/2}" r="${R}" fill="none" stroke="#fff" stroke-width="2"></circle>
+    <text x="${size/2}" y="${size/2+4}" text-anchor="middle" font-size="18" font-weight="700" fill="#0F1422">${total}</text></svg>`;
 }
 function hunanMap(origins){
   const by=Object.fromEntries(origins.map(o=>[o.city,o.count]));
   const center=[695,481];
   const flights=[['北京',330,30],['武汉',650,24],['上海',944,320],['苏州',944,210],['深圳',858,1010]].filter(f=>by[f[0]]).map(f=>{
     const mx=(f[1]+center[0])/2,my=(f[2]+center[1])/2-26;
-    return `<path d="M${f[1]},${f[2]} Q${mx.toFixed(0)},${my.toFixed(0)} ${center[0]},${center[1]}" fill="none" stroke="#2B4BE0" stroke-opacity=".34" stroke-width="1.6" stroke-dasharray="4 4"></path>
-      <circle cx="${f[1]}" cy="${f[2]}" r="3.2" fill="#2B4BE0" fill-opacity=".7"></circle>
-      <text x="${f[1]}" y="${f[2]-9}" text-anchor="middle" font-size="15" fill="#3A3A3E">${f[0]} ${by[f[0]]}</text>`;
+    return `<path d="M${f[1]},${f[2]} Q${mx.toFixed(0)},${my.toFixed(0)} ${center[0]},${center[1]}" fill="none" stroke="#2D8CEB" stroke-opacity=".34" stroke-width="1.6" stroke-dasharray="4 4"></path>
+      <circle cx="${f[1]}" cy="${f[2]}" r="3.2" fill="#2D8CEB" fill-opacity=".7"></circle>
+      <text x="${f[1]}" y="${f[2]-9}" text-anchor="middle" font-size="15" fill="#3C4456">${f[0]} ${by[f[0]]}</text>`;
   }).join('');
   const dots=Object.entries(CITY_COORDS).map(([name,p])=>{
     const n=by[name]||0,isCs=name==='长沙',r=n?11+Math.min(18,n*1.9):5;
     return `<a href="${esc('#/projects?origin='+encodeURIComponent(name))}" style="cursor:pointer"><title>${esc(name)}：${n} 个项目</title>
-      ${isCs?`<circle cx="${p[0]}" cy="${p[1]}" r="${r+14}" fill="none" stroke="#2B4BE0" stroke-opacity=".32" stroke-width="2"><animate attributeName="r" values="${r};${r+18};${r}" dur="2.8s" repeatCount="indefinite"></animate><animate attributeName="stroke-opacity" values=".4;0;.4" dur="2.8s" repeatCount="indefinite"></animate></circle>`:''}
-      <circle cx="${p[0]}" cy="${p[1]}" r="${r}" fill="${isCs?'#2B4BE0':'#4F6DE8'}" fill-opacity="${isCs?0.95:0.58}" stroke="#fff" stroke-width="2.5"></circle>
+      ${isCs?`<circle cx="${p[0]}" cy="${p[1]}" r="${r+14}" fill="none" stroke="#2D8CEB" stroke-opacity=".32" stroke-width="2"><animate attributeName="r" values="${r};${r+18};${r}" dur="2.8s" repeatCount="indefinite"></animate><animate attributeName="stroke-opacity" values=".4;0;.4" dur="2.8s" repeatCount="indefinite"></animate></circle>`:''}
+      <circle cx="${p[0]}" cy="${p[1]}" r="${r}" fill="${isCs?'#2D8CEB':'#97BDEE'}" fill-opacity="${isCs?0.95:0.58}" stroke="#fff" stroke-width="2.5"></circle>
       ${n?`<text x="${p[0]}" y="${p[1]+5}" text-anchor="middle" font-size="${Math.max(14,r*0.9)}" font-weight="700" fill="#fff">${n}</text>`:''}
     </a>`;
   }).join('');
@@ -416,12 +465,20 @@ function hunanMap(origins){
 }
 
 /* ---------- 全局态势 ---------- */
-async function globalView(epoch){
-  const [o,orig]=await Promise.all([api('/dashboard/overview'),api('/dashboard/origins')]);if(epoch!==S.epoch)return;
+async function globalView(params,epoch){
+  const fallback=new Date().getFullYear();
+  const cy=Number(params.get('cy'))||fallback,ty=Number(params.get('ty'))||fallback;
+  const [o,orig,stageData,indData]=await Promise.all([
+    api('/dashboard/overview'),api('/dashboard/origins'),
+    api('/dashboard/distribution?year='+encodeURIComponent(cy)),
+    api('/dashboard/distribution?year='+encodeURIComponent(ty))
+  ]);
+  if(epoch!==S.epoch)return;
+  const years=[...new Set([...(stageData.years||[]),...(indData.years||[]),stageData.year,indData.year])].sort((a,b)=>b-a);
+  const stageItems=STAGES.map((s,i)=>({k:s,v:stageData.stages?.[s]||0,go:'#/projects?stage='+encodeURIComponent(s),c:STAGE_COLORS[i%STAGE_COLORS.length]}));
+  const indItems=INDUSTRIES.map((k,i)=>({k,v:indData.industries?.[k]||0,c:PIE[i%PIE.length]}));
   const inProvince=orig.filter(x=>Object.hasOwn(CITY_COORDS,x.city)).reduce((a,b)=>a+b.count,0);
   const outProvince=orig.filter(x=>!Object.hasOwn(CITY_COORDS,x.city)).reduce((a,b)=>a+b.count,0);
-  const stageItems=STAGES.map(s=>({k:s,v:o.stageDist?.[s]||0,go:'#/projects?stage='+encodeURIComponent(s)}));
-  const indItems=INDUSTRIES.map((k,i)=>({k,v:o.indDist?.[k]||0,c:PIE[i]}));
   const top3=[...orig].sort((a,b)=>b.count-a.count).slice(0,3);
   const maxTop=top3[0]?.count||1;
   const goal=o.target;
@@ -429,6 +486,13 @@ async function globalView(epoch){
     ? `<div class="kpi"><div class="lab">年度目标</div><div class="val">${o.signedAmount??0}<small>/ ${goal} 亿元</small></div><div class="bar"><i style="width:${Math.min(100,pct(o.signedAmount??0,goal))}%"></i></div><div class="sub2">完成 ${pct(o.signedAmount??0,goal)}% · 签约 ${o.signed} 个项目</div></div>`
     : `<div class="kpi"><div class="lab">年度目标</div><div class="val">未配置<small>亿元</small></div><div class="bar"><i style="width:0%"></i></div><div class="sub2">可通过 DASHBOARD_TARGET 配置 · 已签约 ${o.signed} 个 / ${o.signedAmount??0} 亿元</div></div>`;
   const stalled=o.stalled?.[0];
+  const stageBody=stageData.total
+    ? `<div style="padding:10px 14px 6px">${capsuleBars(stageItems,470,186)}</div>`
+    : `<div class="empty">该年份暂无项目</div>`;
+  const indTotal=indData.industryTotal||0;
+  const indBody=indTotal
+    ? `<div class="piebox">${pie(indItems,128)}<div class="plg">${indItems.map(it=>`<a class="lg" href="${esc(listUrl(new URLSearchParams(),{ind:it.k}))}"><i style="background:${it.c}"></i><span>${esc(it.k)}</span><b>${it.v}</b><em>${pct(it.v,indTotal)}%</em></a>`).join('')}</div></div>`
+    : `<div class="empty">该年份暂无项目</div>`;
   show('全局态势',`<div class="page">
     <div class="kpis">
       ${kpi1}
@@ -438,18 +502,20 @@ async function globalView(epoch){
     </div>
 
     <div class="dash">
-      <div class="panel" style="grid-area:bar"><div class="phd"><div class="pt">按项目进度分布</div><div class="pr">共 ${o.total} 个 · 点柱跳转</div></div>
-        <div style="padding:10px 14px 6px">${bars(stageItems,470,186)}</div></div>
+      <div class="panel" style="grid-area:bar">
+        <div class="phd chart-hd"><div class="pt">按项目进度分布</div><div class="pr"><span class="chart-count">共 ${stageData.total} 个</span><span class="chart-hint">· 点柱跳转</span>${yearSelect(years,stageData.year,'stage')}</div></div>
+        ${stageBody}
+      </div>
 
-      <div class="panel" style="grid-area:pie"><div class="phd"><div class="pt">按产业分布</div><div class="pr">共 ${o.total} 个</div></div>
-        <div class="piebox">${pie(indItems,128)}
-          <div class="plg">${indItems.map(it=>`<a class="lg" href="${esc(listUrl(new URLSearchParams(),{ind:it.k}))}"><i style="background:${it.c}"></i><span>${esc(it.k)}</span><b>${it.v}</b><em>${pct(it.v,o.total)}%</em></a>`).join('')}</div>
-        </div></div>
+      <div class="panel" style="grid-area:pie">
+        <div class="phd chart-hd"><div class="pt">按产业分布</div><div class="pr"><span class="chart-count">共 ${indTotal} 个</span>${yearSelect(years,indData.year,'ind')}</div></div>
+        ${indBody}
+      </div>
 
       <div class="panel" style="grid-area:map;display:flex;flex-direction:column"><div class="phd"><div class="pt">项目来源地</div><div class="pr">省内 ${inProvince} · 省外 ${outProvince} · 覆盖 ${o.originsCount} 地</div></div>
         <div style="padding:0 10px">${hunanMap(orig)}</div>
         <div class="maplg"><i class="d1"></i>气泡＝来源项目数<i class="d2"></i>深蓝＝长沙（新区）<i class="d3"></i>虚线＝省外来源</div>
-        <div class="topsrc"><div class="tshd">来源地 Top 3</div>${top3.map(x=>`<div class="tsrow"><span>${esc(x.city)}</span><i style="width:${pct(x.count,maxTop)}%"></i><b>${x.count}</b></div>`).join('')||'<div class="tsrow">暂无来源数据</div>'}</div>
+        <div class="topsrc"><div class="tshd">来源地前 3</div>${top3.map(x=>`<div class="tsrow"><span>${esc(x.city)}</span><i style="width:${pct(x.count,maxTop)}%"></i><b>${x.count}</b></div>`).join('')||'<div class="tsrow">暂无来源数据</div>'}</div>
         <div class="outbar">省外来源：${orig.filter(x=>!Object.hasOwn(CITY_COORDS,x.city)).map(x=>`${esc(x.city)} ${x.count}`).join(' · ')||'无'}</div>
       </div>
 
@@ -459,7 +525,7 @@ async function globalView(epoch){
       </div>
     </div>
 
-    <div class="alerts" style="border:1px solid #ECEDF3;border-radius:12px;background:#fff">
+    <div class="alerts" style="border:1px solid #E8EDF5;border-radius:12px;background:#fff">
       ${stalled?`<div class="alert" ${stalled.clickable===false?'':`data-href="#/project/${stalled.id}"`} ${stalled.clickable===false?'style="cursor:default"':''}><span class="pill p-red">超期</span>${esc(pname(stalled.name))} · ${esc(stalled.stage)}已 ${stalled.days} 天<span class="arrow">›</span></div>`:'<div class="alert"><span class="pill p-green">正常</span>暂无超期项目<span class="arrow">›</span></div>'}
       <div class="alert" data-href="#/projects?stage=上会"><span class="pill p-amber">待排期</span>${o.stageDist?.上会||0} 个项目待上会<span class="arrow">›</span></div>
       <div class="alert" data-href="${esc(listUrl(new URLSearchParams(),{fund:'1'}))}"><span class="pill p-blue">基金</span>${o.fundCount} 个涉基金项目<span class="arrow">›</span></div>
@@ -583,11 +649,11 @@ async function detail(pid,params,epoch){
     return {cls:'p-gray',text:'待排期'};
   };
   const meetbar=!decisionReady?`<div class="stagebar" style="margin:0 16px 14px">
-    <div style="font-size:12.5px;color:#6B6B70">上会节点</div>
+    <div style="font-size:12.5px;color:#6B7488">上会节点</div>
     <span class="pill p-gray">待判定</span>
     <span class="sb2">补全投资额 / 用地 / 基金后再判定上会层级</span>
   </div>`:`<div class="stagebar" style="margin:0 16px 14px">
-    <div style="font-size:12.5px;color:#6B6B70">上会节点</div>
+    <div style="font-size:12.5px;color:#6B7488">上会节点</div>
     ${requiredMeetings.map(level=>{const s=meetStatus(level);return `<span class="pill ${s.cls}">${esc(level)} · ${esc(s.text)}</span>`;}).join('')}
     <span class="sb2">${p.draft?'草稿阶段：上会层级为当前信息预览，确认入库后按流程推进':d.type==='一般项目'?'一般项目：由招商主体内部决策后签约':`需 ${requiredMeetings.length} 个会全部通过后方可签约`}</span>
   </div>`;
@@ -596,12 +662,12 @@ async function detail(pid,params,epoch){
     <div class="steps">${STAGES.map((s,i)=>`<div class="step ${i<si?'done':i===si?'now':''}"><div class="ln"></div><div class="dt"></div><div class="sc">${s}</div><div class="sd">${i<si?'已完成':i===si?stepNow(s):'—'}</div></div>`).join('')}</div>
     ${meetbar}</div>`;
   const rule=!decisionReady?`<div class="rule">
-    <div style="font-size:12px;color:#6B6B70">决策路径</div>
+    <div style="font-size:12px;color:#6B7488">决策路径</div>
     <div class="lv"><span class="pill p-gray">待判定</span> · 补全投资额 / 用地 / 基金后生成</div>
     <div class="why">依据：关键参数未填写，系统不做推测</div>
     <button type="button" class="btn" style="margin-left:auto" data-action="override" disabled>覆盖</button>
   </div>`:`<div class="rule">
-    <div style="font-size:12px;color:#6B6B70">决策路径</div>
+    <div style="font-size:12px;color:#6B7488">决策路径</div>
     <div class="lv"><span class="pill ${DECISION_COLORS[d.type]}">${esc(d.type)}</span> · ${esc(d.path.join(' → '))}${d.overridden?'（人工覆盖）':''}${p.draft?' <span class="pill p-amber" style="height:18px;font-size:10px">草稿预览</span>':''}</div>
     <div class="why">依据：${esc(d.basis||'不触发联席会条件')} · 当前环节：${esc(d.current)}</div>
     <button type="button" class="btn" style="margin-left:auto" data-action="override" ${p.permissions.override&&!['上会','签约投产'].includes(p.stage)?'':'disabled'}>覆盖</button>
@@ -609,11 +675,11 @@ async function detail(pid,params,epoch){
   const overview=`${steps}
     <div class="two">
       <div class="panel"><div class="phd"><div class="pt">项目情况</div><div class="pr">字段 ${fields.length} 项</div></div>
-        <table><tbody>${fields.map(([k,v])=>`<tr><td style="width:130px;color:#8A8A8E">${k}</td><td>${v}</td></tr>`).join('')}</tbody></table></div>
+        <table><tbody>${fields.map(([k,v])=>`<tr><td style="width:130px;color:#8B93A7">${k}</td><td>${v}</td></tr>`).join('')}</tbody></table></div>
       <div style="display:flex;flex-direction:column;gap:12px">
-        <div class="side-note"><b style="color:#1A1A1A">权限范围</b><br>${S.user.role==='member'||S.user.role==='lead'?'本组（'+esc(p.group_name)+'）可见；部长、综合组、委领导可见全量。':'全域可见；操作留痕可审计。'}</div>
-        <div class="side-note"><b style="color:#1A1A1A">待补 ${missing.length} 项</b><br>${missing.length?missing.join('、')+'<br><span style="color:#2450E6;cursor:pointer" data-action="edit-project">现在补 →</span>':'无，字段已齐'}</div>
-        <div class="side-note"><b style="color:#1A1A1A">下一步</b><br>${p.terminate_reason?'项目已终止：'+esc(p.terminate_reason):p.stage==='项目录入'?'补全项目名称、投资额等基础信息，推进到项目研判':p.stage==='项目研判'?'生成并确认研判报告，转入初步联系':p.stage==='初步联系'?'完成对接后点「确认入库」，进入正式台账':p.stage==='深入沟通'?'补齐上会材料缺项，提报排期':p.stage==='上会'?'会后落实待办，推进签约':'归档并跟踪投产'}</div>
+        <div class="side-note"><b style="color:#0F1422">权限范围</b><br>${S.user.role==='member'||S.user.role==='lead'?'本组（'+esc(p.group_name)+'）可见；部长、综合组、委领导可见全量。':'全域可见；操作留痕可审计。'}</div>
+        <div class="side-note"><b style="color:#0F1422">待补 ${missing.length} 项</b><br>${missing.length?missing.join('、')+'<br><span style="color:#1B6FC9;cursor:pointer" data-action="edit-project">现在补 →</span>':'无，字段已齐'}</div>
+        <div class="side-note"><b style="color:#0F1422">下一步</b><br>${p.terminate_reason?'项目已终止：'+esc(p.terminate_reason):p.stage==='项目录入'?'补全项目名称、投资额等基础信息，推进到项目研判':p.stage==='项目研判'?'生成并确认研判报告，转入初步联系':p.stage==='初步联系'?'完成对接后点「确认入库」，进入正式台账':p.stage==='深入沟通'?'补齐上会材料缺项，提报排期':p.stage==='上会'?'会后落实待办，推进签约':'归档并跟踪投产'}</div>
       </div>
     </div>`;
   const record=`<div class="panel"><div class="phd"><div class="pt">全流程记录</div><div class="pr">共 ${events.length} 个节点 · 点击查看记录详情</div></div>
@@ -631,7 +697,7 @@ async function detail(pid,params,epoch){
     <div class="phead"><div>
       <div class="ptitle">${esc(pname(p.name))}</div>
       <div class="pmeta"><span>投资额 ${p.invest_amount===null||p.invest_amount===undefined?'未填写':money(p.invest_amount)}</span><span>投资主体 ${p.company_name?esc(p.company_name):'未填写'}</span><span>${esc(p.group_name)} · ${esc(p.owner_name)}</span><span>项目分类：${p.category?esc(p.category):'未填写'}</span><span>来源地：${p.origin_city?esc(p.origin_city):'未填写'}</span></div>
-      ${missing.length?`<div style="margin-top:8px;display:flex;gap:8px;align-items:center"><span class="pill p-amber">待补 ${missing.length} 项</span><span style="font-size:12px;color:#8A8A8E">${missing.join('、')} · 点「编辑」补齐并留痕</span></div>`:''}
+      ${missing.length?`<div style="margin-top:8px;display:flex;gap:8px;align-items:center"><span class="pill p-amber">待补 ${missing.length} 项</span><span style="font-size:12px;color:#8B93A7">${missing.join('、')} · 点「编辑」补齐并留痕</span></div>`:''}
     </div><span class="pill ${p.terminate_reason?'p-gray':p.draft?'p-amber':'p-blue'}" style="margin-left:auto;height:24px;font-size:11.5px">${p.terminate_reason?'已终止 · '+esc(p.terminate_reason):p.draft?'草稿':'在谈 · '+esc(p.stage_label||p.stage)}</span></div>
     ${rule}
     <div class="tabs">
@@ -640,7 +706,7 @@ async function detail(pid,params,epoch){
       <a class="tab ${tab==='docs'?'on':''}" href="#/project/${p.id}?tab=docs">上会材料</a>
     </div>
     ${tab==='record'?record:tab==='docs'?docs:overview}
-    <div class="btnrow" style="border:0;padding:0">${link('#/projects','← 返回列表')}${actions.join('')}<span style="margin-left:auto;font-size:11.5px;color:#9A9A9E">状态变更与字段修改均写入时间线与审计日志</span></div>
+    <div class="btnrow" style="border:0;padding:0">${link('#/projects','← 返回列表')}${actions.join('')}<span style="margin-left:auto;font-size:11.5px;color:#9AA3B5">状态变更与字段修改均写入时间线与审计日志</span></div>
   </div>`,`${p.code} · ${p.group_name} · ${p.owner_name}`);
 }
 
@@ -691,7 +757,7 @@ async function todos(epoch){
   show('我的待办',`<div class="page"><div class="panel"><div class="phd"><div class="pt">待办</div><div class="pr">按到期时间排序 · 共 ${open} 条未完成</div></div>
     <table><tbody>${ts.map(t=>`<tr data-href="#/project/${t.project_id}">
       <td style="width:96px">${statusPill(t.display_status)}</td>
-      <td>${esc(t.title)}</td><td style="width:110px;color:#8A8A8E;white-space:nowrap">${day(t.due_date||t.due_at)}</td><td style="width:220px;color:#8A8A8E">${esc(t.project_name||'')}</td>
+      <td>${esc(t.title)}</td><td style="width:110px;color:#8B93A7;white-space:nowrap">${day(t.due_date||t.due_at)}</td><td style="width:220px;color:#8B93A7">${esc(t.project_name||'')}</td>
       <td style="width:88px;text-align:right">${t.status!=='已完成'?actBtn('complete-task','完成',`data-id="${t.id}"`):'<span class="dact muted">已完成</span>'}</td></tr>`).join('')||'<tr><td colspan="5"><div class="empty">暂无待办</div></td></tr>'}</tbody></table></div></div>`,`共 ${ts.length} 条`);
 }
 
@@ -770,7 +836,7 @@ async function render(){
     if(section==='projects')await projects(params,epoch);
     else if(section==='project'&&n)await detail(n,params,epoch);
     else if(section==='report'&&n)await reportView(n,epoch);
-    else if(section==='global')await globalView(epoch);
+    else if(section==='global')await globalView(params,epoch);
     else if(section==='todos')await todos(epoch);
     else if(section==='kb')await kb(raw,epoch);
     else if(section==='chat')await chat(n,params,epoch);
@@ -857,8 +923,18 @@ document.addEventListener('change',e=>{
     const file=e.target.files&&e.target.files[0];e.target.value='';
     if(!file)return;
     if(!/\.(md|txt|docx|pdf)$/i.test(file.name)){toast('仅支持 md / txt / docx / pdf 文件');return;}
+    if(!canSendFile()&&!/\.(md|docx|pdf)$/i.test(file.name)){toast('无公网附件直传时，知识库归档仅支持 md / docx / pdf');return;}
     if(file.size>5*1024*1024){toast('文件不能超过 5 MB');return;}
-    S.pendingFile=file;refreshArchiveSlot();return;
+    S.pendingFile=file;refreshArchiveSlot();
+    if(!canSendFile())toast('附件直传未启用：发送时会先存入知识库，再请助手读取分析');
+    return;
+  }
+  if(e.target.dataset.year){
+    const key=e.target.dataset.year==='stage'?'cy':'ty';
+    const params=new URLSearchParams(location.hash.split('?')[1]||'');
+    params.set(key,e.target.value);
+    location.hash='#/global?'+params.toString();
+    return;
   }
   if(e.target.closest('#filters')){const f=$('#filters');const pairs=[...new FormData(f)].filter(([,v])=>String(v).trim()!=='');location.hash=listUrl(new URLSearchParams(pairs));return;}
   if(e.target.dataset.action==='size'){const params=new URLSearchParams(location.hash.split('?')[1]||'');location.hash=listUrl(params,{size:e.target.value,page:1});}
